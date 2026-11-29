@@ -35,6 +35,16 @@ def _anchor(shape: tuple[int, ...], device: torch.device, dtype: torch.dtype = t
     return torch.zeros((), dtype=dtype, device=device).expand(shape).requires_grad_()
 
 
+def _add_grad(grad_y: Tensor, g_x: Tensor) -> Tensor:
+    """Add fp32 `g_x` onto `grad_y`, using stochastic rounding for bf16 to avoid the sub-ULP dead-zone."""
+    if grad_y.dtype is torch.bfloat16:
+        total = (grad_y.float() + g_x).contiguous()
+        noise = torch.randint_like(total, dtype=torch.int32, low=0, high=(1 << 16))
+        bits = (total.view(torch.int32) + noise).bitwise_and_(-65536)
+        return bits.view(torch.float32).to(torch.bfloat16)
+    return grad_y + g_x.to(grad_y.dtype)
+
+
 def center_l2(x: Tensor, eps: float = _NORM_EPS) -> Tensor:
     """Zero-mean across tokens (dim 0), then smooth L2-normalize onto `S^{d-1}` in fp32.
 
@@ -97,7 +107,7 @@ class _ElsaTap(torch.autograd.Function):
         g_z = (2.0 * scale / n) * diff
         g_u = inv_r * (g_z - (g_z * z).sum(dim=-1, keepdim=True) * z)
         g_x = (g_u - g_u.mean(dim=0, keepdim=True)).reshape_as(x)
-        grad_x = grad_y + g_x.to(grad_y.dtype)
+        grad_x = _add_grad(grad_y, g_x)
 
         # Functional micro-batch cluster statistics returned into anchor leaves.
         one_hot = F.one_hot(labels, num_classes=k).to(torch.float32)  # [N, K]

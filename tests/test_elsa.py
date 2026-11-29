@@ -224,3 +224,18 @@ def test_cuda_bf16_checkpoint_compile_fullgraph(revival):
     assert diag["elsa_loss"] > 0.0 and diag["grad_ratio"] > 0.0
     assert elsa.banks["out"].centroids.dtype == torch.float32
     elsa.remove()
+
+
+def test_bf16_stochastic_rounding_unbiased_sub_ulp():
+    from elsa.bank import _add_grad
+
+    torch.manual_seed(0)
+    y = torch.randn(512, 256, dtype=torch.bfloat16)
+    assert torch.equal(_add_grad(y, torch.zeros_like(y, dtype=torch.float32)), y)
+
+    # Sub-ULP pull (r = 2e-4, ~1/20 of bf16 half-ULP): deterministic rounding keeps ~11%, SR keeps ~100%.
+    g = torch.randn_like(y, dtype=torch.float32)
+    g = g * (2e-4 * y.float().norm() / g.norm())
+    diff = _add_grad(y, g).float() - y.float()
+    eff_scale = (diff * g).sum().item() / g.square().sum().item()
+    assert 0.90 < eff_scale < 1.10, f"expected unbiased eff_scale ~ 1.0, got {eff_scale}"

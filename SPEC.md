@@ -26,7 +26,9 @@ $a(i) = \arg\max_j \langle \hat{z}_i, c_j \rangle$, ELSA adds the gradient of
 $$\mathcal{L}_{\text{ELSA}}(X) = \frac{\lambda}{N}\sum_{i=1}^N \|\hat{z}_i - \operatorname{sg}(c_{a(i)})\|_2^2$$
 
 directly to the incoming upstream gradient $\nabla_X \mathcal{L}_{\text{task}}$
-in backward, using the exact analytic Jacobian:
+in backward (using unbiased stochastic rounding whenever the upstream gradient
+is `bfloat16`, so sub-ULP pulls at low $\lambda$ do not vanish into a
+round-to-nearest dead-zone), using the exact analytic Jacobian:
 
 $$g_{\hat{z},i} = \frac{2\lambda}{N}(\hat{z}_i - c_{a(i)}), \qquad
 g_{u,i} = \frac{g_{\hat{z},i} - \langle g_{\hat{z},i}, \hat{z}_i \rangle \hat{z}_i}{r_i}, \qquad
