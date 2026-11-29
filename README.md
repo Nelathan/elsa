@@ -1,3 +1,5 @@
+![ELSA — E-means Local Spherical Alignment](assets/banner.jpg)
+
 # ELSA — E-means Local Spherical Alignment
 
 $O(NK)$ spherical activation clustering regularizer replacing ANNA's $O(N^2)$
