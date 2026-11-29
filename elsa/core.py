@@ -12,12 +12,33 @@ from torch import Tensor
 from .bank import ElsaBank, StepMetrics
 
 
-def inverse_depth_clusters(num_layers: int, k_early: int = 16, k_late: int = 64) -> list[int]:
-    """Geometric schedule increasing centroid count with depth (inverse of ANNA's shrinking k)."""
+def _round_pow2(val: float) -> int:
+    if val <= 2.0:
+        return 2
+    lo = 2 ** int(val).bit_length() // 2
+    hi = lo * 2
+    return lo if val / lo < hi / val else hi
+
+
+def inverse_depth_clusters(num_layers: int, k_early: int = 16, k_late: int = 64, *, power_of_two: bool = True) -> list[int]:
+    """Geometric schedule increasing centroid count with depth (inverse of ANNA's shrinking k).
+
+    Snaps to powers of two by default so `torch.compile` shares compiled graphs
+    across layers (e.g. only 3 distinct `K` values for 16 -> 64 across 24 layers).
+    """
     if num_layers <= 1:
-        return [k_late]
+        return [_round_pow2(k_late) if power_of_two else max(2, int(k_late))]
     ratio = k_late / k_early
-    return [max(2, int(round(k_early * (ratio ** (i / (num_layers - 1)))))) for i in range(num_layers)]
+    raw = [k_early * (ratio ** (i / (num_layers - 1))) for i in range(num_layers)]
+    if power_of_two:
+        return [_round_pow2(v) for v in raw]
+    return [max(2, int(round(v))) for v in raw]
+
+
+def _elsa_pre_hook(module: nn.Module, args: tuple) -> tuple:
+    """Single shared hook function so Dynamo does not specialize per layer closure."""
+    bank: ElsaBank = getattr(module, "_elsa_bank")
+    return (bank.tap(args[0]), *args[1:])
 
 
 class ElsaLayer(nn.Module):
@@ -104,10 +125,12 @@ class Elsa:
                 seed=seed + i,
             )
         elsa = cls(banks, lam=lam, accum_steps=accum_steps, diagnostics=diagnostics)
+        elsa._hooked_modules = []
         for name, linear in matched:
-            bank = banks[name]
-            handle = linear.register_forward_pre_hook(lambda _m, args, b=bank: (b.tap(args[0]), *args[1:]))
+            linear._elsa_bank = banks[name]
+            handle = linear.register_forward_pre_hook(_elsa_pre_hook)
             elsa._handles.append(handle)
+            elsa._hooked_modules.append(linear)
         return elsa
 
     def set_strength(self, lam: float, accum_steps: int | None = None) -> None:
@@ -197,3 +220,8 @@ class Elsa:
         for h in self._handles:
             h.remove()
         self._handles.clear()
+        for m in getattr(self, "_hooked_modules", ()):
+            if hasattr(m, "_elsa_bank"):
+                delattr(m, "_elsa_bank")
+        if hasattr(self, "_hooked_modules"):
+            self._hooked_modules.clear()
