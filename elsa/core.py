@@ -12,29 +12,6 @@ from torch import Tensor
 from .bank import ElsaBank, StepMetrics
 
 
-def _round_pow2(val: float) -> int:
-    if val <= 2.0:
-        return 2
-    lo = 2 ** int(val).bit_length() // 2
-    hi = lo * 2
-    return lo if val / lo < hi / val else hi
-
-
-def inverse_depth_clusters(num_layers: int, k_early: int = 16, k_late: int = 64, *, power_of_two: bool = True) -> list[int]:
-    """Geometric schedule increasing centroid count with depth (inverse of ANNA's shrinking k).
-
-    Snaps to powers of two by default so `torch.compile` shares compiled graphs
-    across layers (e.g. only 3 distinct `K` values for 16 -> 64 across 24 layers).
-    """
-    if num_layers <= 1:
-        return [_round_pow2(k_late) if power_of_two else max(2, int(k_late))]
-    ratio = k_late / k_early
-    raw = [k_early * (ratio ** (i / (num_layers - 1))) for i in range(num_layers)]
-    if power_of_two:
-        return [_round_pow2(v) for v in raw]
-    return [max(2, int(round(v))) for v in raw]
-
-
 def _elsa_pre_hook(module: nn.Module, args: tuple) -> tuple:
     """Single shared hook function so Dynamo does not specialize per layer closure."""
     bank: ElsaBank = getattr(module, "_elsa_bank")
@@ -70,6 +47,8 @@ class Elsa:
         self.lam = float(lam)
         self.accum_steps = max(1, int(accum_steps))
         self.diagnostics = bool(diagnostics)
+        self.active = True
+        self._token_mask: Tensor | None = None
         self._handles: list = []
         self._diag_accum: dict[str, Tensor] = {}
         self._diag_steps = 0
@@ -82,8 +61,7 @@ class Elsa:
         *,
         site_filter: Callable[[str, nn.Linear], bool] | None = None,
         names: list[str] | None = None,
-        k_early: int = 16,
-        k_late: int = 64,
+        k: int = 64,
         lam: float = 0.0,
         accum_steps: int = 1,
         engine: str = "polar_sum",
@@ -94,7 +72,7 @@ class Elsa:
         diagnostics: bool = False,
         seed: int = 0,
     ) -> Elsa:
-        """Attach ELSA forward pre-hooks to matching `nn.Linear` inputs in depth order."""
+        """Attach ELSA forward pre-hooks with constant `k` centroids to matching `nn.Linear` inputs."""
         if site_filter is None and names is None:
             raise ValueError("Pass either `site_filter` or `names` to choose writer sites (never hook the residual stream blindly)")
         name_set = set(names) if names is not None else None
@@ -110,9 +88,8 @@ class Elsa:
         if not matched:
             raise ValueError("Elsa.attach matched 0 nn.Linear modules")
 
-        ks = inverse_depth_clusters(len(matched), k_early=k_early, k_late=k_late)
         banks: dict[str, ElsaBank] = {}
-        for i, ((name, linear), k) in enumerate(zip(matched, ks, strict=True)):
+        for i, (name, linear) in enumerate(matched):
             banks[name] = ElsaBank(
                 linear.in_features,
                 k,
@@ -141,6 +118,33 @@ class Elsa:
         scale = self.lam / self.accum_steps
         for bank in self.banks.values():
             bank.set_scale(scale)
+
+    def set_active(self, active: bool) -> None:
+        """Enable or skip ELSA taps (for periodic every-P-steps schedules)."""
+        self.active = bool(active)
+        for bank in self.banks.values():
+            bank.active = self.active
+
+    @torch.no_grad()
+    def set_token_mask(self, mask: Tensor | None) -> None:
+        """Set per-token validity mask (`True`/nonzero = include, `False`/0 = ignore, e.g. `labels != -100`).
+
+        Updates one shared device buffer in place so `torch.compile` does not recompile across batches.
+        Pass `None` to disable masking (e.g. fixed image patch grids or packed batches with no mask).
+        """
+        if mask is None:
+            self._token_mask = None
+            for bank in self.banks.values():
+                bank._token_mask = None
+            return
+        first_bank = next(iter(self.banks.values()))
+        w = (mask != 0).to(device=first_bank.device, dtype=torch.float32).reshape(-1, 1)
+        if self._token_mask is None or self._token_mask.shape != w.shape or self._token_mask.device != w.device:
+            self._token_mask = w.clone()
+            for bank in self.banks.values():
+                bank._token_mask = self._token_mask
+        else:
+            self._token_mask.copy_(w)
 
     @torch.no_grad()
     def step(self) -> None:

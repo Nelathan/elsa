@@ -38,6 +38,16 @@ With $A$ gradient-accumulation micro-batches, pass `accum_steps=A` so each
 micro-batch scales $g_x$ by $\lambda / A$ while cluster sums $s_j$ and counts
 $n_j$ sum across all $A$ micro-batches before one centroid update in `elsa.step()`.
 
+When a per-token validity mask $w_i \in \{0, 1\}$ is set via
+`elsa.set_token_mask(mask)` (e.g. `labels != -100` for padded or prompt-masked
+LM batches), the mean, effective token count $N_{\text{eff}} = \sum_i w_i$,
+centroid sums/counts/revival stats, and `grad_ratio` restrict strictly to
+$w_i = 1$, and $g_{x,i} = 0$ identically wherever $w_i = 0$.
+
+Every attached site uses a constant centroid count `k` (default `64`). Calling
+`elsa.set_active(False)` skips the tap on off-steps for periodic every-$P$-step
+schedules.
+
 ## 2. Centroid pull integration
 
 Centroids are updated **once per optimizer step** in fp32 at a **fixed**

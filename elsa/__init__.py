@@ -5,7 +5,7 @@ See SPEC.md for the algorithm, checkpointing/accumulation contract, and invarian
 """
 
 from .bank import ENGINES, REVIVALS, ElsaBank, center_l2, elsa_tap
-from .core import Elsa, ElsaLayer, inverse_depth_clusters
+from .core import Elsa, ElsaLayer
 
 __all__ = [
     "ENGINES",
@@ -15,5 +15,4 @@ __all__ = [
     "ElsaLayer",
     "center_l2",
     "elsa_tap",
-    "inverse_depth_clusters",
 ]

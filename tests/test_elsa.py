@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
-from elsa import ENGINES, REVIVALS, Elsa, ElsaBank, ElsaLayer, center_l2, inverse_depth_clusters
+from elsa import ENGINES, REVIVALS, Elsa, ElsaBank, ElsaLayer, center_l2
 
 
 def test_center_l2_blocks_shift_and_is_rotationally_equivariant():
@@ -119,7 +119,7 @@ def test_torch_compile_fullgraph_no_breaks_and_no_recompile_on_lam_change(reviva
     torch.manual_seed(5)
     d, k = 32, 8
     model = nn.Sequential(nn.Linear(d, d, bias=False), nn.GELU(), nn.Linear(d, d, bias=False))
-    elsa = Elsa.attach(model, names=["2"], k_early=k, k_late=k, lam=0.0, revival=revival, diagnostics=True)
+    elsa = Elsa.attach(model, names=["2"], k=k, lam=0.0, revival=revival, diagnostics=True)
 
     compiled = torch.compile(model, fullgraph=True)
     # Run with changing lam (0.0 -> 0.2 -> 0.5): must not fail or recompile.
@@ -162,13 +162,13 @@ def test_cost_axis_revival_recovers_dead_centroids(engine):
 def test_state_dict_roundtrip_and_zero_grad_warning():
     torch.manual_seed(0)
     model = nn.Sequential(nn.Linear(16, 16, bias=False), nn.Linear(16, 16, bias=False))
-    elsa1 = Elsa.attach(model, names=["1"], k_early=4, k_late=4, lam=0.3, revival="cost_axis_split")
+    elsa1 = Elsa.attach(model, names=["1"], k=4, lam=0.3, revival="cost_axis_split")
     x = torch.randn(32, 16)
     model(x).square().mean().backward()
     elsa1.step()
     sd = elsa1.state_dict()
 
-    elsa2 = Elsa.attach(model, names=["1"], k_early=4, k_late=4, lam=0.0, revival="cost_axis_split")
+    elsa2 = Elsa.attach(model, names=["1"], k=4, lam=0.0, revival="cost_axis_split")
     elsa2.load_state_dict(sd)
     torch.testing.assert_close(elsa1.banks["1"].centroids, elsa2.banks["1"].centroids)
     assert elsa2.lam == 0.3
@@ -181,8 +181,7 @@ def test_state_dict_roundtrip_and_zero_grad_warning():
     elsa2.remove()
 
 
-def test_explicit_elsa_layer_and_inverse_depth():
-    assert inverse_depth_clusters(4, 16, 128) == [16, 32, 64, 128]
+def test_explicit_elsa_layer():
     bank = ElsaBank(16, 4)
     layer = ElsaLayer(bank)
     x = torch.randn(8, 16, requires_grad=True)
@@ -190,6 +189,64 @@ def test_explicit_elsa_layer_and_inverse_depth():
     layer(x).square().mean().backward()
     assert x.grad is not None
     assert bank.step() is not None
+
+
+@pytest.mark.parametrize("revival", REVIVALS)
+def test_token_mask_matches_autograd_and_zeros_ignored_tokens(revival):
+    torch.manual_seed(13)
+    b, t, d, k = 4, 12, 20, 8
+    lam = 0.6
+    mask = torch.zeros(b, t, dtype=torch.bool)
+    mask[:, :7] = True  # simulate right-padding on last 5 positions
+
+    x1 = torch.randn(b, t, d)
+    # Put huge constant garbage on masked-out tokens to prove total invariance.
+    x1[~mask] = 50.0
+    x1 = x1.requires_grad_(True)
+    x2 = x1.detach().clone().requires_grad_(True)
+    grad_out = torch.randn_like(x1)
+    grad_out[~mask] = 0.0
+
+    bank = ElsaBank(d, k, engine="polar_sum", revival=revival, seed=5)
+    elsa = Elsa({"w": bank}, lam=lam, diagnostics=True)
+    elsa.set_token_mask(mask)
+    y1 = bank.tap(x1)
+    y1.backward(grad_out)
+
+    # Reference: run autograd ONLY on valid tokens.
+    valid = x2[mask]
+    z_valid = center_l2(valid)
+    with torch.no_grad():
+        labels = (z_valid @ bank.centroids.mT).argmax(dim=-1)
+        targets = bank.centroids[labels]
+    ref_loss = lam * (z_valid - targets).square().sum(dim=-1).mean()
+    (ref_loss + (x2 * grad_out).sum()).backward()
+
+    assert torch.equal(x1.grad[~mask], torch.zeros_like(x1.grad[~mask]))
+    torch.testing.assert_close(x1.grad, x2.grad, atol=1e-5, rtol=1e-5)
+    assert bank._acc_n.grad.item() == float(mask.sum().item())
+    m = bank.step()
+    assert m is not None
+    assert math.isclose(m.loss.item(), (ref_loss / lam).item(), rel_tol=1e-5, abs_tol=1e-5)
+
+
+def test_set_active_skips_tap_and_preserves_centroids():
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(16, 16, bias=False), nn.Linear(16, 16, bias=False))
+    elsa = Elsa.attach(model, names=["1"], k=4, lam=0.5, diagnostics=True)
+    c0 = elsa.banks["1"].centroids.clone()
+    elsa.set_active(False)
+    x = torch.randn(16, 16)
+    model(x).square().mean().backward()
+    elsa.step()
+    torch.testing.assert_close(elsa.banks["1"].centroids, c0)
+    assert elsa.pop_diagnostics() == {}
+    elsa.set_active(True)
+    model(x).square().mean().backward()
+    elsa.step()
+    assert not torch.allclose(elsa.banks["1"].centroids, c0)
+    assert elsa.pop_diagnostics()["elsa_loss"] > 0.0
+    elsa.remove()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -208,8 +265,12 @@ def test_cuda_bf16_checkpoint_compile_fullgraph(revival):
             return x + self.out(torch.nn.functional.gelu(self.fc1(x)))
 
     blk = Block().to(device="cuda", dtype=torch.bfloat16)
-    elsa = Elsa.attach(blk, names=["out"], k_early=k, k_late=k, lam=0.0, accum_steps=2, revival=revival, diagnostics=True)
+    elsa = Elsa.attach(blk, names=["out"], k=k, lam=0.0, accum_steps=2, revival=revival, diagnostics=True)
     compiled_blk = torch.compile(blk, fullgraph=True)
+
+    mask = torch.ones(4, 32, device="cuda", dtype=torch.bool)
+    mask[:, 24:] = False
+    elsa.set_token_mask(mask)
 
     for lam in (0.0, 0.2):
         elsa.set_strength(lam, accum_steps=2)

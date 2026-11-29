@@ -28,8 +28,7 @@ from elsa import Elsa
 elsa = Elsa.attach(
     model,
     site_filter=lambda name, _m: name.endswith(("o_proj", "out_proj")),
-    k_early=16,
-    k_late=64,
+    k=64,
     lam=0.0,
     accum_steps=grad_accum,
     revival="none",  # or "cost_axis_split" for Zipf-heavy / large-K streams
@@ -39,6 +38,8 @@ elsa = Elsa.attach(
 for step in range(total_steps):
     elsa.set_strength(current_lam(step), accum_steps=grad_accum)
     for micro in micro_batches:
+        # Optional for padded / prompt-masked LMs (omit for packed or image grids):
+        # elsa.set_token_mask(micro["labels"] != -100)
         (loss_fn(model(micro)) / grad_accum).backward()
     optimizer.step()
     elsa.step()
