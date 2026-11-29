@@ -1,0 +1,46 @@
+# ELSA — E-means Local Spherical Alignment
+
+$O(NK)$ spherical activation clustering regularizer replacing ANNA's $O(N^2)$
+within-batch cosine $k$-NN with persistent spherical centroids updated by a
+rank-1 anchored polar pull integrator.
+
+- **Zero extra activation VRAM & checkpointing-safe:** forward is identity; the
+  analytic gradient and cluster statistics run once per micro-batch in backward
+  on the already-recomputed input `x`.
+- **Exact gradient accumulation:** centroids stay frozen across micro-batches,
+  autograd accumulates cluster sums/counts into storage-free leaves, and
+  `elsa.step()` performs one update per optimizer step.
+- **`torch.compile(fullgraph=True)` clean:** no lazy allocation, no in-place
+  mutations inside backward, no host syncs, and in-place device `scale` updates
+  so changing $\lambda(t)$ never triggers a recompile.
+- **Standalone:** depends only on PyTorch; compatible with standard autograd,
+  `AdamW`, `UsuiTrack`, and `Molegrad`.
+
+## Usage
+
+```python
+from elsa import Elsa
+
+# Attach to residual writers' inputs (e.g. attention/mixer `out` or `o_proj`),
+# never the accumulated residual stream (`qkv`, `w_up`, `fc1`).
+elsa = Elsa.attach(
+    model,
+    site_filter=lambda name, _m: name.endswith(("o_proj", "out_proj")),
+    k_early=16,
+    k_late=64,
+    lam=0.0,
+    accum_steps=grad_accum,
+    revival="none",  # or "cost_axis_split" for Zipf-heavy / large-K streams
+    diagnostics=True,
+)
+
+for step in range(total_steps):
+    elsa.set_strength(current_lam(step), accum_steps=grad_accum)
+    for micro in micro_batches:
+        (loss_fn(model(micro)) / grad_accum).backward()
+    optimizer.step()
+    elsa.step()
+    optimizer.zero_grad()
+```
+
+See [SPEC.md](SPEC.md) for the exact math, invariants, and site rules.

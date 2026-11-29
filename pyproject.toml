@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "elsa"
+version = "0.1.0"
+description = "ELSA (E-means Local Spherical Alignment): O(NK) spherical activation clustering regularizer with polar pull integration"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
