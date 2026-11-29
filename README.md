@@ -44,3 +44,11 @@ for step in range(total_steps):
 ```
 
 See [SPEC.md](SPEC.md) for the exact math, invariants, and site rules.
+
+## Credits & License
+
+- **ANNA** (Activation Nearest-Neighbour Alignment): Matteo, [*Beautiful on the Inside*](https://the-puzzler.github.io/blog/beautiful-on-the-inside/) — the core idea of pulling normalized hidden activations toward their local neighborhood, and the name nod (Anna's frozen sister).
+- **e-means**: Bessa et al., [*e-means: outperforming k-means (in one-tenth the epochs)*](https://arxiv.org/abs/2611.09501) (2026) and Meta FAIR's Faiss `contrib/e_means` (`MIT`) — mini-batch EMA centroids and removal-cost / principal-axis revival.
+- **UsuiTrack**: [Nelathan/usuitrack](https://github.com/Nelathan/usuitrack) (`MIT`) — the anchored polar pull integrator (`polar(rho Q + Y)`) and storage-free anchor-leaf backward pattern (`Molegrad`).
+
+Reimplemented cleanly from scratch in PyTorch. Released under the [MIT License](LICENSE).

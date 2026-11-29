@@ -1,6 +1,10 @@
 # ELSA specification
 
-Current design and invariants for **ELSA** (*E-means Local Spherical Alignment*).
+Current design and invariants for **ELSA** (*E-means Local Spherical Alignment*),
+an $O(NK)$ spherical centroid formulation of Matteo's
+[ANNA](https://the-puzzler.github.io/blog/beautiful-on-the-inside/) using
+[e-means](https://arxiv.org/abs/2611.09501) revival and
+[UsuiTrack](https://github.com/Nelathan/usuitrack)'s anchored polar pull.
 
 ## 1. Objective and normalization
 

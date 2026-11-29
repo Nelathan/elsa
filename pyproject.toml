@@ -7,10 +7,16 @@ name = "elsa"
 version = "0.1.0"
 description = "ELSA (E-means Local Spherical Alignment): O(NK) spherical activation clustering regularizer with polar pull integration"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [{ name = "Daniel Jonas Gaderbauer" }]
 dependencies = [
     "torch>=2.1",
 ]
+
+[project.urls]
+Repository = "https://github.com/Nelathan/elsa"
 
 [dependency-groups]
 dev = [
