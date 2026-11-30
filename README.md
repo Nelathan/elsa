@@ -12,11 +12,13 @@ rank-1 anchored polar pull integrator.
 - **Exact gradient accumulation:** centroids stay frozen across micro-batches,
   autograd accumulates cluster sums/counts into storage-free leaves, and
   `elsa.step()` performs one update per optimizer step.
-- **`torch.compile(fullgraph=True)` clean:** no lazy allocation, no in-place
-  mutations inside backward, no host syncs, and in-place device `scale` updates
-  so changing $\lambda(t)$ never triggers a recompile.
-- **Standalone:** depends only on PyTorch; compatible with standard autograd,
-  `AdamW`, `UsuiTrack`, and `Molegrad`.
+- **`torch.compile(fullgraph=True)` clean:** the backward is one opaque custom
+  op (`elsa::tap_grad`) whose in-place gradient update is declared to
+  functionalization; no lazy allocation, no host syncs, and in-place device
+  `scale` updates so changing $\lambda(t)$ never triggers a recompile.
+- **Standalone:** depends only on PyTorch (the CUDA kernels use the Triton that
+  ships with it); compatible with standard autograd, `AdamW`, `UsuiTrack`, and
+  `Molegrad`.
 
 ## Usage
 

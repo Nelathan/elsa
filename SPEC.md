@@ -83,10 +83,16 @@ Checked every `revival_every` (default `5`) steps:
   `out_proj`, or MLP `w_down` / `fc2` hidden units) — **never** on the
   accumulated residual stream (`qkv`, `w_up`, `fc1`).
 - **Checkpointing & `torch.compile`:** `_ElsaTap.forward` returns `x`
-  unchanged and `_ElsaTap.backward` is pure functional tensor ops writing
-  micro-batch sums into storage-free anchor leaves (`_anchor`), so checkpointing
+  unchanged and `_ElsaTap.backward` is one opaque custom op, `elsa::tap_grad`,
+  that adds $g_x$ onto the upstream gradient in place and returns micro-batch
+  sums into storage-free anchor leaves (`_anchor`), so checkpointing
   (`use_reentrant=True` and `False`) runs ELSA once per micro-batch on
   recomputed `x` with zero extra activation VRAM and zero Dynamo graph breaks.
+  The op consumes the upstream gradient, so AOTAutograd cannot hoist the
+  statistics pass into the forward graph, where checkpointing would run it
+  twice. On CUDA it is four Triton passes over `x` (`elsa/kernels.py`) that
+  never materialize an fp32 $[N, d]$ tensor; on CPU it is the defining torch
+  implementation, which the CUDA kernels are tested against.
 - **Telemetry:** `diagnostics=True` accumulates 0-dim fp32 tensors on device in
   `elsa.step()` and performs one device-to-host transfer in `pop_diagnostics()`:
   `elsa_loss`, `mean_cos`, `effective_k`, `dead_frac`, `centroid_step_rad`,

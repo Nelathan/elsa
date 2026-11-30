@@ -300,3 +300,54 @@ def test_bf16_stochastic_rounding_unbiased_sub_ulp():
     diff = _add_grad(y, g).float() - y.float()
     eff_scale = (diff * g).sum().item() / g.square().sum().item()
     assert 0.90 < eff_scale < 1.10, f"expected unbiased eff_scale ~ 1.0, got {eff_scale}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("masked", [False, True])
+@pytest.mark.parametrize("n, d, k", [(300, 200, 8), (1000, 72, 100), (500, 96, 256), (64, 64, 1)])
+def test_cuda_kernels_match_reference(n, d, k, masked, track):
+    from elsa.bank import _tap_grad_reference
+    from elsa.kernels import tap_grad
+
+    if track and k < 2:
+        pytest.skip("removal tracking needs k >= 2")
+    torch.manual_seed(n + d + k)
+    dev = "cuda"
+    # Large shared offset: the kernels must center without cancellation.
+    x = (torch.randn(n, d, device=dev) * 0.5 + 20.0 * torch.randn(d, device=dev)).to(torch.bfloat16)
+    grad = torch.randn(n, d, device=dev)
+    c = torch.nn.functional.normalize(torch.randn(k, d, device=dev), dim=-1)
+    axes = torch.nn.functional.normalize(torch.randn(k, d, device=dev), dim=-1) if track else None
+    scale = torch.tensor(0.3, device=dev)
+    mask = (torch.rand(n, 1, device=dev) > 0.3).float() if masked else None
+
+    grad_got, grad_ref = grad.clone(), grad.clone()
+    got = (grad_got, *tap_grad(x, grad_got, c, axes, scale, mask, 1e-5))
+    ref = (grad_ref, *_tap_grad_reference(x, grad_ref, c, axes, scale, mask))
+    names = ("grad_x", "sums", "counts", "n_eff", "diag", "rem", "axis_pull")
+    for name, g, r in zip(names, got, ref):
+        assert g.shape == r.shape, name
+        torch.testing.assert_close(g, r, atol=2e-5, rtol=2e-5, msg=name)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_kernel_bf16_stochastic_rounding_unbiased_sub_ulp():
+    from elsa.kernels import tap_grad
+
+    torch.manual_seed(0)
+    n, d, k = 512, 256, 8
+    x = torch.randn(n, d, device="cuda", dtype=torch.bfloat16)
+    c = torch.nn.functional.normalize(torch.randn(k, d, device="cuda"), dim=-1)
+    grad = torch.randn(n, d, device="cuda", dtype=torch.bfloat16)
+    exact = grad.float()
+    tap_grad(x, exact, c, None, torch.tensor(1.0, device="cuda"), None, 1e-5)
+    exact -= grad.float()
+    # Scale the ELSA pull to ~1/20 of a bf16 half-ULP: round-to-nearest would drop almost all of it.
+    s = 2e-4 * grad.float().norm() / exact.norm()
+    g = exact * s
+    out = grad.clone()
+    tap_grad(x, out, c, None, s, None, 1e-5)
+    diff = out.float() - grad.float()
+    eff_scale = (diff * g).sum().item() / g.square().sum().item()
+    assert 0.90 < eff_scale < 1.10, f"expected unbiased eff_scale ~ 1.0, got {eff_scale}"

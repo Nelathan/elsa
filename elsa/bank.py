@@ -58,6 +58,94 @@ def center_l2(x: Tensor, eps: float = _NORM_EPS) -> Tensor:
     return centered * inv_r
 
 
+def _tap_grad_reference(
+    x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, scale: Tensor, mask: Tensor | None
+) -> tuple[Tensor, ...]:
+    """Defining torch implementation of `elsa::tap_grad` (CPU path and test oracle for the CUDA kernels).
+
+    Adds the ELSA gradient onto `grad` in place and returns the micro-batch statistics.
+
+    Exact gradient of `(scale / N_eff) * sum_i w_i ||z_i - sg(c_i)||^2` w.r.t. `x`, with
+    `xc = (x - mean) w`, `z = xc / r`, `t = c_label`, `s = z.t`, `q = ||z||^2`: the pull on the
+    pre-normalization token is `g_u = a xc - b t w` with per-token scalars `b = c / r`,
+    `a = b (1 - q + s) / r` and `c = 2 scale / N_eff`, and `g_x = (g_u - mean_i g_u) w`.
+    """
+    k, d = centroids.shape
+    flat = x.reshape(-1, d).float()
+    n = flat.shape[0]
+    w = centroids.new_ones((n, 1)) if mask is None else mask.reshape(-1, 1).float()
+    n_eff = w.sum().clamp_min(1.0)
+    c = 2.0 * scale / n_eff
+    mean = (flat * w).sum(dim=0, keepdim=True) / n_eff
+    xc = (flat - mean) * w
+    r2 = xc.square().sum(dim=-1, keepdim=True)
+    inv_r = torch.rsqrt(r2 + _NORM_EPS * _NORM_EPS)
+    z = xc * inv_r
+    q = r2 * inv_r.square()
+    sims = z @ centroids.mT
+    if axes is not None:
+        top2_vals, top2_idx = sims.topk(2, dim=-1)
+        labels, s = top2_idx[:, 0], top2_vals[:, :1]
+        margin = 2.0 * (top2_vals[:, 0] - top2_vals[:, 1]).clamp_min(0.0)
+    else:
+        s, labels = sims.max(dim=-1, keepdim=True)
+        labels = labels.squeeze(-1)
+    t = centroids[labels]
+    one_hot = F.one_hot(labels, num_classes=k).to(torch.float32) * w
+    b = c * inv_r
+    a = b * (1.0 - q + s) * inv_r
+    g_u = a * xc - b * t * w
+    g_x = (g_u - g_u.sum(dim=0, keepdim=True) / n_eff) * w
+    g_task_sq = (grad.reshape(-1, d).float().square().sum(dim=-1, keepdim=True) * w).sum()
+    grad.copy_(_add_grad(grad.reshape(-1, d), g_x).reshape(grad.shape))
+
+    loss_sum = ((z - t).square().sum(dim=-1, keepdim=True) * w).sum()
+    diag = torch.stack([loss_sum, g_x.square().sum(), g_task_sq, centroids.new_ones(())])
+    if axes is None:
+        rem, axis_pull = centroids.new_empty(0), centroids.new_empty(0)
+    else:
+        rem = one_hot.mT @ margin
+        # 1D Oja axis pull: sum_{i in j} w_i <z_i - c_j, u_j> (z_i - c_j)
+        proj = ((z - t) * axes[labels]).sum(dim=-1, keepdim=True)
+        axis_pull = (one_hot * proj).mT @ (z - t)
+    return one_hot.mT @ z, one_hot.sum(dim=0), n_eff, diag, rem, axis_pull
+
+
+@torch.library.custom_op("elsa::tap_grad", mutates_args=("grad",))
+def _tap_grad(
+    x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, scale: Tensor, mask: Tensor | None
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """`_ElsaTap`'s backward as one opaque op: adds `g_x` onto contiguous `grad` in place and
+    returns `(sums, counts, n_eff, diag, rem, axis_pull)`.
+
+    Opaque on purpose. It consumes `grad`, so AOTAutograd's partitioner cannot hoist the
+    statistics pass into the forward graph (where activation checkpointing would run it a
+    second time), and inductor cannot materialize fp32 `[N, d]` intermediates around it.
+    In place because `grad` is usually the dying output of the writer's input-grad matmul;
+    functionalization copies it first whenever it is still needed elsewhere.
+    `rem` and `axis_pull` are empty when `axes` is None (no removal tracking).
+    """
+    if x.is_cuda:
+        from . import kernels
+
+        return kernels.tap_grad(x, grad, centroids, axes, scale, mask, _NORM_EPS)
+    return _tap_grad_reference(x, grad, centroids, axes, scale, mask)
+
+
+@_tap_grad.register_fake
+def _(x, grad, centroids, axes, scale, mask):
+    k, d = centroids.shape
+    track = (k, d) if axes is not None else (0,)
+    return (
+        centroids.new_empty((k, d)),
+        centroids.new_empty((k,)),
+        centroids.new_empty(()),
+        centroids.new_empty((4,)),
+        centroids.new_empty(track[:1]),
+        centroids.new_empty(track),
+    )
+
+
 class _ElsaTap(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -67,7 +155,6 @@ class _ElsaTap(torch.autograd.Function):
         axes: Tensor | None,
         scale: Tensor,
         token_mask: Tensor | None,
-        track_removal: bool,
         acc_sums: Tensor,
         acc_counts: Tensor,
         acc_n: Tensor,
@@ -76,106 +163,34 @@ class _ElsaTap(torch.autograd.Function):
         acc_axis: Tensor | None,
     ) -> Tensor:
         ctx.save_for_backward(x, centroids, axes, scale, token_mask)
-        ctx.track_removal = track_removal
         return x
 
     @staticmethod
     def backward(ctx, grad_y: Tensor):
         x, centroids, axes, scale, token_mask = ctx.saved_tensors
-        track_removal = ctx.track_removal
-
-        flat = x.reshape(-1, x.shape[-1]).float()
-        n = flat.shape[0]
-        k, d = centroids.shape
-
-        if token_mask is None:
-            centered = flat - flat.mean(dim=0, keepdim=True)
-            inv_r = torch.rsqrt(centered.square().sum(dim=-1, keepdim=True) + _NORM_EPS * _NORM_EPS)
-            z = centered * inv_r  # [N, d]
-            w = None
-            n_eff = z.new_full((), float(n))
+        # Eager autograd may hand the same `grad_y` to several consumers, so only a traced graph
+        # (where functionalization guards the mutation) may update it in place.
+        if torch.compiler.is_compiling():
+            grad_x = grad_y.contiguous()
         else:
-            w = token_mask.reshape(-1, 1)  # [N, 1], 1.0 valid / 0.0 masked out
-            n_eff = w.sum().clamp_min(1.0)
-            mean = (flat * w).sum(dim=0, keepdim=True) / n_eff
-            centered = (flat - mean) * w
-            inv_r = torch.rsqrt(centered.square().sum(dim=-1, keepdim=True) + _NORM_EPS * _NORM_EPS)
-            z = centered * inv_r  # masked-out rows are identically 0
-
-        sims = z @ centroids.mT  # [N, K]
-        if track_removal and k >= 2:
-            top2_vals, top2_idx = sims.topk(2, dim=-1)
-            labels = top2_idx[:, 0]
-            margin = 2.0 * (top2_vals[:, 0] - top2_vals[:, 1]).clamp_min(0.0)
-        else:
-            labels = sims.argmax(dim=-1)
-            margin = None
-
-        targets = centroids[labels]  # [N, d]
-
-        # Exact analytic gradient of `(scale / N_eff) * sum_i w_i ||z_i - sg(c_i)||_2^2` w.r.t. `x`.
-        diff = z - targets
-        g_z = (2.0 * scale / n_eff) * diff
-        if w is None:
-            g_u = inv_r * (g_z - (g_z * z).sum(dim=-1, keepdim=True) * z)
-            g_x = (g_u - g_u.mean(dim=0, keepdim=True)).reshape_as(x)
-            one_hot = F.one_hot(labels, num_classes=k).to(torch.float32)  # [N, K]
-            loss_sum = diff.square().sum()
-            g_task_sq = grad_y.float().square().sum()
-        else:
-            g_u = (inv_r * (g_z - (g_z * z).sum(dim=-1, keepdim=True) * z)) * w
-            g_x = ((g_u - (g_u * w).sum(dim=0, keepdim=True) / n_eff) * w).reshape_as(x)
-            one_hot = F.one_hot(labels, num_classes=k).to(torch.float32) * w  # [N, K]
-            loss_sum = (diff.square().sum(dim=-1, keepdim=True) * w).sum()
-            g_task_sq = (grad_y.float().reshape(-1, d).square().sum(dim=-1, keepdim=True) * w).sum()
-
-        grad_x = _add_grad(grad_y, g_x)
-
-        # Functional micro-batch cluster statistics returned into anchor leaves.
-        batch_counts = one_hot.sum(dim=0)  # [K]
-        batch_sums = one_hot.mT @ z  # [K, d]
-        batch_n = n_eff.squeeze()
-
-        # On-device diagnostics: [loss_sum, ||g_x||^2, ||grad_y||^2, micro_batches].
-        g_elsa_sq = g_x.square().sum()
-        batch_diag = torch.stack([loss_sum, g_elsa_sq, g_task_sq, z.new_ones(())])
-
-        if track_removal and margin is not None and axes is not None:
-            batch_rem = (one_hot * margin.unsqueeze(-1)).sum(dim=0)  # [K]
-            # 1D Oja axis pull: sum_{i in j} w_i <z_i - c_j, u_j> * (z_i - c_j)
-            proj = (diff * axes[labels]).sum(dim=-1, keepdim=True)
-            batch_axis = one_hot.mT @ (proj * diff)  # [K, d]
-        else:
-            batch_rem = None
-            batch_axis = None
-
-        return (
-            grad_x,
-            None,
-            None,
-            None,
-            None,
-            None,
-            batch_sums,
-            batch_counts,
-            batch_n,
-            batch_diag,
-            batch_rem,
-            batch_axis,
-        )
+            grad_x = grad_y.clone(memory_format=torch.contiguous_format)
+        sums, counts, n_eff, diag, rem, axis_pull = _tap_grad(x, grad_x, centroids, axes, scale, token_mask)
+        if axes is None:
+            rem = axis_pull = None
+        return grad_x, None, None, None, None, sums, counts, n_eff, diag, rem, axis_pull
 
 
 def elsa_tap(x: Tensor, bank: ElsaBank) -> Tensor:
     """Identity in forward; injects ELSA gradient and accumulates centroid stats in backward."""
     if not bank.active or not torch.is_grad_enabled() or not x.requires_grad:
         return x
+    track_removal = bank.revival == "cost_axis_split" and bank.k >= 2
     return _ElsaTap.apply(
         x,
         bank.centroids,
-        bank.axes,
+        bank.axes if track_removal else None,
         bank.scale,
         bank._token_mask,
-        bank.revival == "cost_axis_split" and bank.k >= 2,
         bank._acc_sums,
         bank._acc_counts,
         bank._acc_n,
