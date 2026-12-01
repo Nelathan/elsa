@@ -6,6 +6,29 @@ $O(NK)$ spherical activation clustering regularizer replacing ANNA's $O(N^2)$
 within-batch cosine $k$-NN with persistent spherical centroids updated by a
 rank-1 anchored polar pull integrator.
 
+## Why
+
+ELSA rewards a network for reusing a small set of activation patterns. This is
+the structured, compressible organization that Sheppard et al.'s *unified
+factored organizer* (UFO) obtains with a second compressing network, but here
+it comes from a direct pull toward $K$ persistent centroids instead.
+
+- **Structure:** on `mod 97` grokking, validation accuracy is `+46.9pp` at step
+  1600 and reaches 95% 200 steps earlier. In an LFM3-1.7B finetune, the
+  optimizer's tracked subspace captures `+0.9pp` more of the gradient
+  (UsuiTrack's `grad_capture_probe`, 1k steps).
+- **Residual writers only:** ELSA attaches to the inputs of the layers that
+  write into the residual stream. It never touches the accumulated stream
+  itself; pulling there destabilizes training.
+- **Cheap:** on LFM3-1.7B (48 writer sites, $K=64$, batch $16 \times 1024$), an
+  active ELSA step adds `+23 MB` of peak transient VRAM and `0.2 s` to a
+  `3.0 s` step, about 0.6% over training at `P=10`. Unbiased bf16 stochastic
+  rounding keeps a small $\lambda$ effective, so running every step at lower
+  $\lambda$ is an option.
+- **Untested on pretraining.** The evidence so far is grokking and finetuning.
+
+## Properties
+
 - **Zero extra activation VRAM & checkpointing-safe:** forward is identity; the
   analytic gradient and cluster statistics run once per micro-batch in backward
   on the already-recomputed input `x`.
