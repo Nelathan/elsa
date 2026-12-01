@@ -35,11 +35,23 @@ def _anchor(shape: tuple[int, ...], device: torch.device, dtype: torch.dtype = t
     return torch.zeros((), dtype=dtype, device=device).expand(shape).requires_grad_()
 
 
+_ROUNDING_GENERATORS: dict[torch.device, torch.Generator] = {}
+
+
+def rounding_generator(device: torch.device) -> torch.Generator:
+    """The device's private generator for stochastic-rounding noise. Drawing it from the global RNG would shift the
+    host's own draws (timesteps, noise, dropout) by an amount that depends on how many sites ELSA taps."""
+    gen = _ROUNDING_GENERATORS.get(device)
+    if gen is None:
+        gen = _ROUNDING_GENERATORS[device] = torch.Generator(device=device).manual_seed(0)
+    return gen
+
+
 def _add_grad(grad_y: Tensor, g_x: Tensor) -> Tensor:
     """Add fp32 `g_x` onto `grad_y`, using stochastic rounding for bf16 to avoid the sub-ULP dead-zone."""
     if grad_y.dtype is torch.bfloat16:
         total = (grad_y.float() + g_x).contiguous()
-        noise = torch.randint_like(total, dtype=torch.int32, low=0, high=(1 << 16))
+        noise = torch.randint(0, 1 << 16, total.shape, generator=rounding_generator(total.device), dtype=torch.int32, device=total.device)
         bits = (total.view(torch.int32) + noise).bitwise_and_(-65536)
         return bits.view(torch.float32).to(torch.bfloat16)
     return grad_y + g_x.to(grad_y.dtype)

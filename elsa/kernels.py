@@ -26,6 +26,8 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
+from .bank import rounding_generator
+
 
 @triton.jit
 def _split(v):
@@ -292,7 +294,7 @@ def tap_grad(x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, sc
     mean_gu = (pgu.sum(0) - (bw_sum[:, None] * centroids).sum(0)) / n_eff
 
     stochastic = grad.dtype is torch.bfloat16
-    seed = torch.randint(0, 2**31 - 1, (1,), dtype=torch.int32, device=dev)
+    seed = torch.randint(0, 2**31 - 1, (1,), generator=rounding_generator(dev), dtype=torch.int32, device=dev)
     abm, abd = 32, 128
     grid = (triton.cdiv(n, abm), triton.cdiv(d, abd))
     pgx = torch.empty(grid[0] * grid[1], **f32)

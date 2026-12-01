@@ -351,3 +351,18 @@ def test_cuda_kernel_bf16_stochastic_rounding_unbiased_sub_ulp():
     diff = out.float() - grad.float()
     eff_scale = (diff * g).sum().item() / g.square().sum().item()
     assert 0.90 < eff_scale < 1.10, f"expected unbiased eff_scale ~ 1.0, got {eff_scale}"
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))])
+def test_tap_leaves_global_rng_untouched(device):
+    """Stochastic rounding draws from ELSA's own generator, so the host's random stream is the same with or without it."""
+    lin = nn.Linear(32, 16, bias=False).to(device, torch.bfloat16)
+    elsa = Elsa.attach(lin, names=[""], k=4, lam=0.1)
+    x = torch.randn(64, 32, device=device, dtype=torch.bfloat16, requires_grad=True)
+    torch.manual_seed(7)
+    before = torch.randn(4, device=device)
+    torch.manual_seed(7)
+    lin(x).float().square().sum().backward()
+    assert x.grad is not None and lin._elsa_bank._acc_n.grad is not None
+    assert torch.equal(torch.randn(4, device=device), before)
+    elsa.step()
