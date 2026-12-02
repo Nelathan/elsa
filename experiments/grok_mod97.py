@@ -282,6 +282,7 @@ def main() -> None:
     p.add_argument("--pca-push", type=float, default=0.0, help="residual PCA regularizer: signal concentration weight")
     p.add_argument("--pca-refresh", type=int, default=100, help="steps between signal-subspace refits")
     p.add_argument("--spectrum", action="store_true", help="log activation and weight spectra at every eval")
+    p.add_argument("--after-grok", type=int, default=0, help="keep training this many steps past the grok step")
     p.add_argument("--wd", type=float, default=0.03, help="AdamW weight decay (the paper's 0.03); UsuiTrack's matrices take none")
     p.add_argument("--lr", type=float, default=1e-2, help="UsuiTrack absolute step (fixed rule)")
     p.add_argument("--beta", type=float, default=0.9)
@@ -364,9 +365,9 @@ def main() -> None:
             if a.spectrum:
                 row["geometry"] = geometry_report(model, probes, elsa, geo_gen)
             log.append(row)
-            if val_acc >= GROK_ACCURACY_THRESHOLD:
+            if val_acc >= GROK_ACCURACY_THRESHOLD and grok is None:
                 grok = step
-        if grok is not None or step >= a.max_steps:
+        if (grok is not None and step >= grok + a.after_grok) or step >= a.max_steps:
             break
     record = dict(name=name, args={k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()}, grok_step=grok,
                   stop_step=step, wall_s=round(time.time() - t0, 1), log=log)

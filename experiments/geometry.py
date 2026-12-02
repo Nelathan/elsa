@@ -36,7 +36,7 @@ def null_edge(x: torch.Tensor, gen: torch.Generator) -> float:
 
 def summarize(vals: torch.Tensor, edge: float) -> dict:
     total = vals.sum().item()
-    return dict(n_signal=int((vals > edge).sum().item()), edge=edge,
+    return dict(n_signal=int((vals > edge).sum().item()), edge=edge, total=total,
                 signal_var=(vals[vals > edge].sum().item() / total) if total > 0 else 0.0,
                 stable_rank=total / vals[0].item() if vals[0] > 0 else 0.0,
                 participation=total**2 / vals.square().sum().item() if total > 0 else 0.0,
@@ -45,8 +45,24 @@ def summarize(vals: torch.Tensor, edge: float) -> dict:
 
 @torch.no_grad()
 def activation_spectrum(x: torch.Tensor, gen: torch.Generator) -> dict:
+    """Covariance spectrum against the column-shuffled null, plus the same count on standardized channels.
+
+    The shuffle keeps every channel's variance, so a few high-variance channels (massive activations) raise the
+    covariance null's edge and hide structure among the rest. `n_signal_corr` counts the correlation-matrix
+    eigenvalues above the shuffled null of the standardized live channels (variance above 1e-6 of the mean), which
+    is blind to channel scale. `chan_max_share` is the largest channel's share of the total variance."""
     x = x.float()
-    return summarize(_cov_eigs(x), null_edge(x, gen))
+    out = summarize(_cov_eigs(x), null_edge(x, gen))
+    var = x.var(dim=0)
+    live = var > 1e-6 * var.mean().clamp_min(1e-30)
+    out["chan_max_share"] = (var.max() / var.sum().clamp_min(1e-30)).item()
+    out["n_live"] = int(live.sum().item())
+    if live.sum() > 1:
+        xs = (x[:, live] - x[:, live].mean(dim=0)) / var[live].sqrt()
+        corr = summarize(_cov_eigs(xs), null_edge(xs, gen))
+        out.update(n_signal_corr=corr["n_signal"], edge_corr=corr["edge"], participation_corr=corr["participation"],
+                   top_corr=corr["top"])
+    return out
 
 
 @torch.no_grad()
@@ -57,7 +73,11 @@ def weight_spectrum(w: torch.Tensor, gen: torch.Generator) -> dict:
     flat = w.flatten()
     edge = max(torch.linalg.svdvals(flat[torch.randperm(flat.numel(), generator=gen, device=w.device)].view_as(w))[0]
                .square().item() for _ in range(NULL_DRAWS))
-    return summarize(sq, edge)
+    # Second null: entries permuted within each row, which keeps the row norms (unit scales) and destroys the rest.
+    edge_rows = max(torch.linalg.svdvals(_shuffle_columns(w.mT, gen).mT)[0].square().item() for _ in range(NULL_DRAWS))
+    out = summarize(sq, edge)
+    out.update(n_signal_rows=int((sq > edge_rows).sum().item()), edge_rows=edge_rows)
+    return out
 
 
 @torch.no_grad()

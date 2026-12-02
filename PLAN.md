@@ -16,43 +16,60 @@ steps, stochastic rounding and bounded weights may be enough); that is a finding
 
 ## Now
 
-**`push1`: does a repulsion between centroids stop the collapse?** (started 2026-12-02, `experiments/runs/push1/`)
-Every ELSA arm so far ends at `mean_cos` 0.995–1.0: the tapped rows fall into 2–5 centroids (black holes), whatever
-`lam`. `ElsaBank(push=γ)` adds a log-energy repulsion between a bank's centroids to the polar update (`SPEC.md` §2).
-Arms, seeds 101/102, eval every 100 (UsuiTrack) or 500 (AdamW):
-- UsuiTrack lr 1e-2 full rank, ELSA `P = 10`, `lam = 0.1`, sites attention and MLP, `push` ∈ {0, 0.1, 0.5} ×
-  revival ∈ {none, cost_axis_split}, with the moment probe. Expectation: push keeps split halves apart, so revival
-  starts to work.
-- AdamW (paper protocol), `P = 1`, attention `lam = 1` and MLP `lam = 10` (the best so far), `push` ∈ {0.1, 0.5}.
-- UsuiTrack task-only at `rank_fraction = 0.1` (nanodit's mode) against full rank.
+**`geo1`** (started 2026-12-02 22:45, `experiments/runs/geo1/`, code snapshot `d9735de` in `src/`, branch `lab`).
+Every arm logs spectra at every eval (`--spectrum`): covariance eigenvalues of the "=" rows at each site (attention
+row, `Wo` input, MLP hidden, residual = block output), train and validation, against a column-shuffled null edge;
+squared singular values of every weight against an entry-shuffled null; for ELSA banks, within/between-cluster
+spread and the signal count of `z − c` (nuance the archetypes do not carry). 86 runs:
+- G0 reference, task only: UsuiTrack seeds 101–104; AdamW seeds 101/102 (the slow-grokking window, where outliers
+  should be seen leaving the bulk and, per the transient BBP picture, falling back).
+- G1 conscience (UsuiTrack, ELSA `P = 10`, `lam = 0.1`, probe on): β ∈ {0, .01, .03, .1, .3} × revival {none,
+  split} × sites {MLP, attention}. Question: continuous revival inside the cap; is `cost_axis_split` redundant?
+- G2 residual PCA (UsuiTrack, no ELSA): pull ∈ {.1, 1, 10} alone, push ∈ {.1, 1, 10} alone, both at .1 and 1.
+- G3 schedule direction (UsuiTrack MLP, β ∈ {0, .03}): (A) `--ease-out 1500` against (B) `--onset 1500`.
+- G4 AdamW: ELSA MLP `lam` 10 with β ∈ {0, .03, .1}; attention `lam` 1 with β ∈ {0, .1}; residual PCA pull 1,
+  push 1, both.
 
-Read: grok step, `mean_cos`, `effective_k`, `dead_frac`, and the new `spread` (closest centroid pair, mean
-nearest-neighbour cosine per bank).
+## Handover inventory (`docs/handover-2026-12-02.md`)
 
-Status: UsuiTrack arms done (Results, `push1`); the 8 AdamW arms are still running. Sonnet reviewed the uncommitted
-change set (2026-12-02): push math, sign and test verified; open before any commit: the `_PUSH_EPS` comment and
-SPEC's "fresh split driven apart" are wrong (the force vanishes at d = 0), SPEC's "empty clusters hold steady" no
-longer holds with push, run names omit lr/alpha/wd (grids at different lr overwrite each other),
-`pyproject.toml` `default-groups` makes `uv sync` need `../usuitrack`.
+Everything the handover raised, and where it stands. Nothing leaves this list without a result or a decision.
+
+| item | status |
+|---|---|
+| Conscience assignment (agreed direction 1) | built (`ElsaBank(conscience=β)`, reference + Triton, tests); `geo1` G1, G4 |
+| Residual PCA pull/push (agreed direction 2) | built in the harness (`geometry.ResidualPCA`); `geo1` G2, G4 |
+| Signal count above a shuffled null (activations) | built (`geometry.activation_spectrum`); all `geo1` arms |
+| Weight spectrum over training, outliers emerging and reabsorbed (transient BBP) | built (`geometry.weight_spectrum`); all `geo1` arms |
+| Readings: count up / count flat while stable rank falls (squeezing noise) / both fall (eating signal) | to read from `geo1` |
+| Schedule direction (A) early-hard-ease-out vs (B) late onset | `geo1` G3 |
+| Within-cluster collapse (level 1) vs population collapse (level 2) | measured: `nuance` (within, between, `z − c` spectrum) and dead / effective K |
+| Is ~half the centroids dead acceptable? | open; G1 separates starvation from genuine archetype count |
+| Does `cost_axis_split` stay alongside conscience? | `geo1` G1 |
+| λ keyed to the spectrum instead of the step | open, after `geo1` |
+| Other push candidates: shell hinge, centre-of-mass pull, entropy pair, Sinkhorn, LVQ2 margin | not agreed, not built |
+| Uniform centroid repulsion (`push`) | built and measured: fails (`push1`) |
+| nanodit: lower λ at equal K (mid/low-t damage), meta pre/post renorm, massive-activation channels | nanodit only, after mod 97 |
+| SubTrack++: genuinely full-rank updates? | reading |
 
 ## Next
 
-1. The maintainer's follow-up idea after the push experiment (not yet described). The candidate already on file
-   is the conscience assignment (DeSieno 1988; `~/Downloads/HANDOVER.md`, Session 2, "agreed direction 1"):
-   assign by `argmax_j(sim_j − β·log usage_j)` with a per-bank usage EMA. That pushes in assignment space, inside
-   the rows' cap, where `push1` shows a geometric repulsion fails.
-2. Pick the mod 97 headline config, then run 8 seeds (1–8) at the paper's eval cadence (1000).
-3. Moment-share measurement on LFM3 and on nanodit; the target is ELSA at about 10 % of the moment, a minor
-   regularizer.
-4. nanodit retry (`../tiny-dit` PLAN I2): `P = 10`, `lam = 0.1`, with push if `push1` supports it.
-5. LFM3 compressibility via the ComfyUI quant layouts (needs reruns that save weights).
-6. Reading: usuitrack "core lanes" topic.
+1. Read `geo1`: outlier dynamics around grokking (task only, both optimizers), then what conscience, PCA and the
+   schedule do to them. Pick the configuration to carry to nanodit.
+2. The maintainer's follow-up idea after the push experiment (not yet described).
+3. Pick the mod 97 headline config, then run 8 seeds (1–8) at the paper's eval cadence (1000).
+4. Moment-share measurement on LFM3 and on nanodit; the target is ELSA at about 10 % of the moment.
+5. nanodit retry (`../tiny-dit` PLAN I2): `P = 10`, `lam = 0.1`, with what `geo1` supports.
+6. LFM3 compressibility via the ComfyUI quant layouts (needs reruns that save weights).
+7. Reading: usuitrack "core lanes" topic; SubTrack++.
+8. A low-rank UsuiTrack test needs a wider model or another rank rule (`rank_fraction` 0.1 is full rank at d = 128).
 
 ## Open questions
 
 - Can the task gradient alone structure a "solar system" (tight local clusters around spread-out centroids), or
   does that need a force of its own?
-- Tight centroids that could merge: does push alone fix them, or do they need a merge rule?
+- Tight centroids that could merge: do they need a merge rule?
+- Does this toy need feature condensing at all, or are Muon-like steps, stochastic rounding and bounded weights
+  enough?
 
 ## Results
 
@@ -129,6 +146,23 @@ Task only: 3.5k / 3.9k. Findings:
 - **`rank_fraction = 0.1` is void here** (3.5k / 3.9k, identical to full rank): usuitrack rounds the rank to
   multiples of 32 and takes the full space once 4 × rank reaches the shorter side, so every matrix at d = 128 runs
   full rank. A low-rank test needs a wider model or a different rank rule.
+
+### `push1`, AdamW arms (2026-12-02)
+
+Paper protocol, `P = 1`, seeds 101 / 102. Grok step; final `mean_cos`, effective K, dead, per-bank nn_cos.
+
+| site, lam | push | grok | mean_cos | eff. K | dead | nn_cos |
+|---|---|---|---|---|---|---|
+| attention 1 | 0 (earlier) | 35k / 37.5k | | | | |
+| attention 1 | 0.1 | 35.5k / 59.5k | .991 / .997 | 3.6 / 4.7 | .78 / .77 | .24, .10 / .23, .20 |
+| attention 1 | 0.5 | 34k / 35k | .999 / .997 | 3.5 / 4.7 | .80 / .77 | .23, .00 / .24, .11 |
+| MLP 10 | 0 (earlier) | 34.5k / 24.5k | | | | |
+| MLP 10 | 0.1 | 37.5k / none (val 0.8 % at 150k) | .999 / 1.0 | 9.2 / 2.0 | .61 / .94 | .37, .10 / .01, .00 |
+| MLP 10 | 0.5 | none (val 38.9 % at 150k) / 36k | .999 / .999 | 3.2 / 1.8 | .75 / .87 | .17, .00 / .03, .00 |
+
+The rows stay collapsed onto 2–9 centroids; push only spreads the dead ones over the sphere, and at the MLP site two
+of four arms never grok. Confirms the UsuiTrack reading: a geometric repulsion does not act where the data is, and
+here it harms.
 
 ### Related
 
