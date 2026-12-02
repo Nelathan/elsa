@@ -22,3 +22,10 @@ Repository = "https://github.com/Nelathan/elsa"
 dev = [
     "pytest>=8.0",
 ]
+experiments = [
+    "numpy",
+    "usuitrack",
+]
+
+[tool.uv.sources]
+usuitrack = { git = "https://github.com/Nelathan/usuitrack", rev = "3f48b44a210a2d15859cd024bceeae21111e6b9f" }
