@@ -24,9 +24,14 @@ def _shuffle_columns(x: torch.Tensor, gen: torch.Generator) -> torch.Tensor:
     return x.gather(0, order)
 
 
+def _cov(x: torch.Tensor) -> torch.Tensor:
+    """Covariance in float64 on the CPU: the GPU eigensolver fails to converge on ill-conditioned covariances."""
+    xc = x.double() - x.double().mean(dim=0, keepdim=True)
+    return (xc.mT @ xc / x.shape[0]).cpu()
+
+
 def _cov_eigs(x: torch.Tensor) -> torch.Tensor:
-    xc = x - x.mean(dim=0, keepdim=True)
-    return torch.linalg.eigvalsh(xc.mT @ xc / x.shape[0]).flip(0).clamp_min(0.0)
+    return torch.linalg.eigvalsh(_cov(x)).flip(0).clamp_min(0.0).float()
 
 
 def null_edge(x: torch.Tensor, gen: torch.Generator) -> float:
@@ -68,8 +73,9 @@ def activation_spectrum(x: torch.Tensor, gen: torch.Generator) -> dict:
 @torch.no_grad()
 def weight_spectrum(w: torch.Tensor, gen: torch.Generator) -> dict:
     """Squared singular values of `w` against those of entry-shuffled copies (same units as a covariance)."""
-    w = w.float()
-    sq = torch.linalg.svdvals(w).square()
+    w = w.detach().double().cpu()
+    gen = torch.Generator().manual_seed(int(torch.randint(0, 2**31 - 1, (1,), generator=gen, device=gen.device)))
+    sq = torch.linalg.svdvals(w).square().float()
     flat = w.flatten()
     edge = max(torch.linalg.svdvals(flat[torch.randperm(flat.numel(), generator=gen, device=w.device)].view_as(w))[0]
                .square().item() for _ in range(NULL_DRAWS))
@@ -123,8 +129,7 @@ class ResidualPCA:
             self.gen = torch.Generator(device=probe_rows[0].device).manual_seed(self.seed)
         for i, x in enumerate(probe_rows):
             x = x.float()
-            xc = x - x.mean(dim=0, keepdim=True)
-            vals, vecs = torch.linalg.eigh(xc.mT @ xc / x.shape[0])
+            vals, vecs = (t.to(x.device, torch.float32) for t in torch.linalg.eigh(_cov(x)))
             edge = null_edge(x, self.gen)
             sig = vals > edge
             if not sig.any():

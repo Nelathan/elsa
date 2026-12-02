@@ -57,6 +57,9 @@ def quantities(row: dict) -> dict[str, float]:
             q[f"{split}.{site}.b{block}.stable_rank"] = s["stable_rank"]
             q[f"{split}.{site}.b{block}.participation"] = s["participation"]
             q[f"{split}.{site}.b{block}.signal_var"] = s["signal_var"]
+            for k in ("n_signal_corr", "chan_max_share", "total"):
+                if k in s:
+                    q[f"{split}.{site}.b{block}.{k}"] = s[k]
         for name, n in g.get(f"{split}_nuance", {}).items():
             block = name.split(".")[1]
             q[f"{split}.nuance.b{block}.within"] = n["within"]
@@ -67,6 +70,8 @@ def quantities(row: dict) -> dict[str, float]:
         q[f"w.{name}.n_signal"] = s["n_signal"]
         q[f"w.{name}.stable_rank"] = s["stable_rank"]
         q[f"w.{name}.top_over_edge"] = s["top"][0] / s["edge"] if s["edge"] > 0 else 0.0
+        if "n_signal_rows" in s:
+            q[f"w.{name}.n_signal_rows"] = s["n_signal_rows"]
     if "elsa" in row:
         for k in ("mean_cos", "effective_k", "dead_frac"):
             q[f"elsa.{k}"] = row["elsa"][k]
