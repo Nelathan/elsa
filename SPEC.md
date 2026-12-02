@@ -21,10 +21,18 @@ strictly rotationally equivariant under $X \mapsto X R$).
 
 Each site maintains $K$ unit centroids $C \in \mathbb{R}^{K \times d}$ in fp32,
 frozen across all micro-batches of a step. With nearest assignment
-$a(i) = \arg\max_j \langle \hat{z}_i, c_j \rangle$, ELSA adds the gradient of
+$a(i) = \arg\max_j \langle \hat{z}_i, c_j \rangle$, the loss is
 
 $$\mathcal{L}_{\text{ELSA}}(X) = \frac{\lambda}{N}\sum_{i=1}^N \|\hat{z}_i - \operatorname{sg}(c_{a(i)})\|_2^2$$
 
+With `conscience` $\beta > 0$ (DeSieno 1988), the assignment is instead
+$a(i) = \arg\max_j \big(\langle \hat{z}_i, c_j \rangle - \beta \log \max(N_j / \bar{N}, 10^{-6})\big)$,
+with $N_j$ the usage EMA of §2 and $\bar{N}$ its mean over the bank: over-used centroids
+lose attraction and starved ones gain it, up to $\beta \log 10^6$, so revival is continuous.
+The bias is refreshed after every centroid update; the loss and its gradient below are
+unchanged, given $a(i)$. The default $\beta = 0$ assigns to the nearest centroid.
+
+ELSA adds its gradient
 directly to the incoming upstream gradient $\nabla_X \mathcal{L}_{\text{task}}$
 in backward (using unbiased stochastic rounding whenever the upstream gradient
 is `bfloat16`, so sub-ULP pulls at low $\lambda$ do not vanish into a
@@ -57,9 +65,16 @@ because neural representations evolve continuously).
 - **`polar_sum` (default)** — rank-1 anchored spherical polar pull:
   $$y_j \leftarrow (1 - \alpha)\,y_j + \alpha\,\frac{s_j}{\bar{n}}, \qquad
   c_{j,+} = \frac{\rho\, c_j + y_j}{\|\rho\, c_j + y_j\|_2}, \qquad \bar{n} = \frac{N_{\text{step}}}{K},\ \rho = 1.$$
-  Empty clusters ($n_j = 0$) decay $y_j \to 0$ and hold steady at $c_j$. The
+  Empty clusters ($n_j = 0$) decay $y_j \to 0$ and, without push, hold steady at $c_j$. The
   anchor $\rho$ scales each cluster's angular step by $1/(\rho + R_j)$ instead
   of $1/R_j$, damping noisy/dispersed clusters without slowing tight ones.
+  With `push` $\gamma > 0$, a log-energy repulsion between the bank's centroids
+  joins the polar argument,
+  $c_{j,+} \propto \rho\, c_j + y_j + \gamma\, P_{c_j}\, \frac{1}{K-1}\sum_{i \ne j} \frac{c_j - c_i}{\|c_j - c_i\|^2 + \epsilon}$
+  with $P_{c_j}$ the projection off $c_j$ and $\epsilon = 10^{-2}$. A pair's force
+  $d / (d^2 + \epsilon)$ peaks at $d = \sqrt{\epsilon}$ and vanishes as $d \to 0$, so it
+  separates close centroids but barely moves the two halves of a fresh split. An empty
+  cluster moves under the push alone. The default $\gamma = 0$ has no repulsion.
 - **`emeans_fixed`** — fixed-$\alpha$ spherical e-means (control):
   $N_j \leftarrow (1-\alpha)N_j + \alpha n_j$,
   $m_j \leftarrow m_j + \frac{\alpha n_j}{N_j}(\bar{x}_j - m_j)$,

@@ -66,11 +66,11 @@ def _colsum(x_ptr, w_ptr, out_ptr, N, D, stride_x, rows_per_split,
 
 
 @triton.jit
-def _assign(x_ptr, w_ptr, mean_ptr, ch_ptr, cl_ptr, ah_ptr, al_ptr, csq_ptr, caxis_ptr, coef_ptr,
+def _assign(x_ptr, w_ptr, mean_ptr, ch_ptr, cl_ptr, ah_ptr, al_ptr, csq_ptr, caxis_ptr, coef_ptr, bias_ptr,
             lab_ptr, aw_ptr, bw_ptr, alpha_ptr, beta_ptr, gamma_ptr,
             pcount_ptr, pbw_ptr, pproj_ptr, prem_ptr, ploss_ptr,
             N, D, K, stride_x, eps_sq,
-            HAS_MASK: tl.constexpr, TRACK: tl.constexpr,
+            HAS_MASK: tl.constexpr, TRACK: tl.constexpr, HAS_BIAS: tl.constexpr,
             BM: tl.constexpr, BD: tl.constexpr, KP: tl.constexpr):
     pid = tl.program_id(0)
     rows = pid * BM + tl.arange(0, BM)
@@ -108,9 +108,14 @@ def _assign(x_ptr, w_ptr, mean_ptr, ch_ptr, cl_ptr, ah_ptr, al_ptr, csq_ptr, cax
     q = r2 * inv_r * inv_r
     zs = w * inv_r
     sims = tl.where(kmask[None, :], acc * zs[:, None], float("-inf"))
-    s = tl.max(sims, axis=1)
-    lab = tl.argmax(sims, axis=1, tie_break_left=True)
+    if HAS_BIAS:
+        # Conscience: assign by sim - bias; `s` stays the true similarity to the assigned centroid.
+        scores = sims - tl.load(bias_ptr + ks, mask=kmask, other=0.0)[None, :]
+    else:
+        scores = sims
+    lab = tl.argmax(scores, axis=1, tie_break_left=True)
     hot = ks[None, :] == lab[:, None]
+    s = tl.sum(tl.where(hot, sims, 0.0), axis=1)
 
     c = tl.load(coef_ptr)
     csq = tl.load(csq_ptr + lab, mask=rmask, other=0.0)
@@ -127,7 +132,8 @@ def _assign(x_ptr, w_ptr, mean_ptr, ch_ptr, cl_ptr, ah_ptr, al_ptr, csq_ptr, cax
     tl.store(pcount_ptr + pk, tl.sum(tl.where(hot, w[:, None], 0.0), axis=0), mask=kmask)
     tl.store(pbw_ptr + pk, tl.sum(tl.where(hot, (b * w)[:, None], 0.0), axis=0), mask=kmask)
     if TRACK:
-        s2 = tl.max(tl.where(hot, float("-inf"), sims), axis=1)
+        lab2 = tl.argmax(tl.where(hot, float("-inf"), scores), axis=1, tie_break_left=True)
+        s2 = tl.sum(tl.where(ks[None, :] == lab2[:, None], sims, 0.0), axis=1)
         margin = 2.0 * tl.maximum(s - s2, 0.0)
         caxis = tl.load(caxis_ptr + lab, mask=rmask, other=0.0)
         proj = tl.sum(tl.where(hot, acc_a, 0.0), axis=1) * zs - caxis  # <z - c, u>
@@ -233,7 +239,7 @@ def _split_host(v: Tensor) -> tuple[Tensor, Tensor]:
 
 
 def tap_grad(x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, scale: Tensor,
-             mask: Tensor | None, eps: float) -> tuple[Tensor, ...]:
+             mask: Tensor | None, bias: Tensor | None, eps: float) -> tuple[Tensor, ...]:
     """CUDA implementation of `elsa::tap_grad`; see `elsa.bank._tap_grad_reference` for the math."""
     k, d = centroids.shape
     flat = x.reshape(-1, d)
@@ -273,10 +279,11 @@ def tap_grad(x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, sc
     c_hi, c_lo = _split_host(centroids)
     a_hi, a_lo = _split_host(axes) if track else (c_hi, c_lo)
     caxis = (centroids * axes).sum(-1) if track else csq
-    _assign[(blocks,)](flat, w, mean, c_hi, c_lo, a_hi, a_lo, csq, caxis, coef,
+    has_bias = bias is not None
+    _assign[(blocks,)](flat, w, mean, c_hi, c_lo, a_hi, a_lo, csq, caxis, coef, bias.contiguous() if has_bias else csq,
                        lab, aw, bw, alpha, beta, gamma, pcount, pbw, pproj, prem, ploss,
                        n, d, k, flat.stride(0), eps * eps,
-                       HAS_MASK=has_mask, TRACK=track, BM=bm, BD=bdk, KP=kp,
+                       HAS_MASK=has_mask, TRACK=track, HAS_BIAS=has_bias, BM=bm, BD=bdk, KP=kp,
                        num_warps=warps, num_stages=2)
     counts, bw_sum = pcount.sum(0), pbw.sum(0)
 

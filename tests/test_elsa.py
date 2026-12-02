@@ -159,6 +159,53 @@ def test_cost_axis_revival_recovers_dead_centroids(engine):
     assert total_rev >= 2.0
 
 
+def _twin_cos_after_training(push: float) -> float:
+    """Cosine between two centroids that start 0.05 apart inside one of three tight clusters."""
+    torch.manual_seed(0)
+    d = 16
+    centers = torch.nn.functional.normalize(torch.randn(3, d), dim=-1)
+    bank = ElsaBank(d, 4, alpha=0.2, push=push, seed=0)
+    twin = torch.nn.functional.normalize(centers[0] + 0.05 * torch.randn(d), dim=-1)
+    bank.centroids[:] = torch.cat([centers, twin[None]])
+    for _ in range(50):
+        idx = torch.randint(0, 3, (384,))
+        x = (centers[idx] + 0.05 * torch.randn(384, d)).requires_grad_(True)
+        bank.set_scale(0.0)
+        bank.tap(x).sum().backward()
+        bank.step()
+    c = bank.centroids
+    assert torch.allclose(c.norm(dim=-1), torch.ones(4), atol=1e-5)
+    return (c[0] @ c[3]).item()
+
+
+def test_push_separates_coincident_centroids_sharing_a_cluster():
+    # Without push the twins only split the cluster's spread between them (cos ~0.8); with push they are driven apart.
+    assert _twin_cos_after_training(0.5) < _twin_cos_after_training(0.0) - 0.5
+
+
+def _dead_usage_ratio_after_training(conscience: float) -> float:
+    """Usage of a centroid that starts orthogonal to three tight clusters, relative to the bank's mean usage."""
+    torch.manual_seed(0)
+    d = 16
+    basis = torch.linalg.qr(torch.randn(d, d)).Q
+    centers = basis[:3]
+    bank = ElsaBank(d, 4, alpha=0.2, conscience=conscience, seed=0)
+    bank.centroids[:] = basis[:4]  # rows centered by center_l2 stay in span(basis[:3]); centroid 3 sees none
+    for _ in range(100):
+        idx = torch.randint(0, 3, (384,))
+        x = (centers[idx] + 0.05 * torch.randn(384, d)).requires_grad_(True)
+        bank.set_scale(0.0)
+        bank.tap(x).sum().backward()
+        bank.step()
+    assert torch.allclose(bank.centroids.norm(dim=-1), torch.ones(4), atol=1e-5)
+    return (bank.usage[3] / bank.usage.mean()).item()
+
+
+def test_conscience_revives_a_starved_centroid():
+    assert _dead_usage_ratio_after_training(0.0) < 0.01
+    assert _dead_usage_ratio_after_training(0.2) > 0.1
+
+
 def test_state_dict_roundtrip_and_zero_grad_warning():
     torch.manual_seed(0)
     model = nn.Sequential(nn.Linear(16, 16, bias=False), nn.Linear(16, 16, bias=False))
@@ -303,10 +350,11 @@ def test_bf16_stochastic_rounding_unbiased_sub_ulp():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("biased", [False, True])
 @pytest.mark.parametrize("track", [False, True])
 @pytest.mark.parametrize("masked", [False, True])
 @pytest.mark.parametrize("n, d, k", [(300, 200, 8), (1000, 72, 100), (500, 96, 256), (64, 64, 1)])
-def test_cuda_kernels_match_reference(n, d, k, masked, track):
+def test_cuda_kernels_match_reference(n, d, k, masked, track, biased):
     from elsa.bank import _tap_grad_reference
     from elsa.kernels import tap_grad
 
@@ -321,10 +369,12 @@ def test_cuda_kernels_match_reference(n, d, k, masked, track):
     axes = torch.nn.functional.normalize(torch.randn(k, d, device=dev), dim=-1) if track else None
     scale = torch.tensor(0.3, device=dev)
     mask = (torch.rand(n, 1, device=dev) > 0.3).float() if masked else None
+    # A conscience bias large enough to change many assignments.
+    bias = 0.3 * torch.randn(k, device=dev) if biased else None
 
     grad_got, grad_ref = grad.clone(), grad.clone()
-    got = (grad_got, *tap_grad(x, grad_got, c, axes, scale, mask, 1e-5))
-    ref = (grad_ref, *_tap_grad_reference(x, grad_ref, c, axes, scale, mask))
+    got = (grad_got, *tap_grad(x, grad_got, c, axes, scale, mask, bias, 1e-5))
+    ref = (grad_ref, *_tap_grad_reference(x, grad_ref, c, axes, scale, mask, bias))
     names = ("grad_x", "sums", "counts", "n_eff", "diag", "rem", "axis_pull")
     for name, g, r in zip(names, got, ref):
         assert g.shape == r.shape, name
@@ -341,13 +391,13 @@ def test_cuda_kernel_bf16_stochastic_rounding_unbiased_sub_ulp():
     c = torch.nn.functional.normalize(torch.randn(k, d, device="cuda"), dim=-1)
     grad = torch.randn(n, d, device="cuda", dtype=torch.bfloat16)
     exact = grad.float()
-    tap_grad(x, exact, c, None, torch.tensor(1.0, device="cuda"), None, 1e-5)
+    tap_grad(x, exact, c, None, torch.tensor(1.0, device="cuda"), None, None, 1e-5)
     exact -= grad.float()
     # Scale the ELSA pull to ~1/20 of a bf16 half-ULP: round-to-nearest would drop almost all of it.
     s = 2e-4 * grad.float().norm() / exact.norm()
     g = exact * s
     out = grad.clone()
-    tap_grad(x, out, c, None, s, None, 1e-5)
+    tap_grad(x, out, c, None, s, None, None, 1e-5)
     diff = out.float() - grad.float()
     eff_scale = (diff * g).sum().item() / g.square().sum().item()
     assert 0.90 < eff_scale < 1.10, f"expected unbiased eff_scale ~ 1.0, got {eff_scale}"

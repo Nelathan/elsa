@@ -28,6 +28,10 @@ _MASS_THRESHOLD = 0.1
 _REMOVAL_THRESHOLD = 0.3
 _SPLIT_GAIN = 2.0 / math.pi
 _NORM_EPS = 1e-5
+# Conscience: usage ratios are floored here before the log, bounding the bias at conscience * log(1e6).
+_CONSCIENCE_FLOOR = 1e-6
+# Softening of the centroid repulsion: a pair's force d / (d^2 + eps) peaks at 1 / (2 sqrt(eps)) at d = sqrt(eps).
+_PUSH_EPS = 1e-2
 
 
 def _anchor(shape: tuple[int, ...], device: torch.device, dtype: torch.dtype = torch.float32) -> Tensor:
@@ -57,6 +61,21 @@ def _add_grad(grad_y: Tensor, g_x: Tensor) -> Tensor:
     return grad_y + g_x.to(grad_y.dtype)
 
 
+def centroid_push(c: Tensor) -> Tensor:
+    """Log-energy repulsion between unit centroids, in each centroid's tangent plane.
+
+    `F_i = mean_{j != i} (c_i - c_j) / (||c_i - c_j||^2 + eps)`, assembled from the `[K, K]` weights with two
+    matmul-sized ops instead of a `[K, K, d]` difference tensor, then projected off `c_i`."""
+    k = c.shape[0]
+    if k < 2:
+        return torch.zeros_like(c)
+    cos = c @ c.T
+    w = 1.0 / ((2.0 - 2.0 * cos).clamp_min(0.0) + _PUSH_EPS)
+    w.fill_diagonal_(0.0)
+    force = (w.sum(dim=1, keepdim=True) * c - w @ c) / (k - 1)
+    return force - (force * c).sum(dim=-1, keepdim=True) * c
+
+
 def center_l2(x: Tensor, eps: float = _NORM_EPS) -> Tensor:
     """Zero-mean across tokens (dim 0), then smooth L2-normalize onto `S^{d-1}` in fp32.
 
@@ -71,7 +90,8 @@ def center_l2(x: Tensor, eps: float = _NORM_EPS) -> Tensor:
 
 
 def _tap_grad_reference(
-    x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, scale: Tensor, mask: Tensor | None
+    x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, scale: Tensor, mask: Tensor | None,
+    bias: Tensor | None,
 ) -> tuple[Tensor, ...]:
     """Defining torch implementation of `elsa::tap_grad` (CPU path and test oracle for the CUDA kernels).
 
@@ -81,6 +101,8 @@ def _tap_grad_reference(
     `xc = (x - mean) w`, `z = xc / r`, `t = c_label`, `s = z.t`, `q = ||z||^2`: the pull on the
     pre-normalization token is `g_u = a xc - b t w` with per-token scalars `b = c / r`,
     `a = b (1 - q + s) / r` and `c = 2 scale / N_eff`, and `g_x = (g_u - mean_i g_u) w`.
+    With a conscience `bias` [K], a token is assigned by `argmax_j (s_j - bias_j)` (and its runner-up by the same
+    score); `s` and the removal margin stay true similarities.
     """
     k, d = centroids.shape
     flat = x.reshape(-1, d).float()
@@ -95,13 +117,15 @@ def _tap_grad_reference(
     z = xc * inv_r
     q = r2 * inv_r.square()
     sims = z @ centroids.mT
+    scores = sims if bias is None else sims - bias
     if axes is not None:
-        top2_vals, top2_idx = sims.topk(2, dim=-1)
+        top2_idx = scores.topk(2, dim=-1).indices
+        top2_vals = sims.gather(1, top2_idx)
         labels, s = top2_idx[:, 0], top2_vals[:, :1]
         margin = 2.0 * (top2_vals[:, 0] - top2_vals[:, 1]).clamp_min(0.0)
     else:
-        s, labels = sims.max(dim=-1, keepdim=True)
-        labels = labels.squeeze(-1)
+        labels = scores.argmax(dim=-1)
+        s = sims.gather(1, labels[:, None])
     t = centroids[labels]
     one_hot = F.one_hot(labels, num_classes=k).to(torch.float32) * w
     b = c * inv_r
@@ -125,7 +149,8 @@ def _tap_grad_reference(
 
 @torch.library.custom_op("elsa::tap_grad", mutates_args=("grad",))
 def _tap_grad(
-    x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, scale: Tensor, mask: Tensor | None
+    x: Tensor, grad: Tensor, centroids: Tensor, axes: Tensor | None, scale: Tensor, mask: Tensor | None,
+    bias: Tensor | None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
     """`_ElsaTap`'s backward as one opaque op: adds `g_x` onto contiguous `grad` in place and
     returns `(sums, counts, n_eff, diag, rem, axis_pull)`.
@@ -140,12 +165,12 @@ def _tap_grad(
     if x.is_cuda:
         from . import kernels
 
-        return kernels.tap_grad(x, grad, centroids, axes, scale, mask, _NORM_EPS)
-    return _tap_grad_reference(x, grad, centroids, axes, scale, mask)
+        return kernels.tap_grad(x, grad, centroids, axes, scale, mask, bias, _NORM_EPS)
+    return _tap_grad_reference(x, grad, centroids, axes, scale, mask, bias)
 
 
 @_tap_grad.register_fake
-def _(x, grad, centroids, axes, scale, mask):
+def _(x, grad, centroids, axes, scale, mask, bias):
     k, d = centroids.shape
     track = (k, d) if axes is not None else (0,)
     return (
@@ -167,6 +192,7 @@ class _ElsaTap(torch.autograd.Function):
         axes: Tensor | None,
         scale: Tensor,
         token_mask: Tensor | None,
+        bias: Tensor | None,
         acc_sums: Tensor,
         acc_counts: Tensor,
         acc_n: Tensor,
@@ -174,22 +200,22 @@ class _ElsaTap(torch.autograd.Function):
         acc_rem: Tensor | None,
         acc_axis: Tensor | None,
     ) -> Tensor:
-        ctx.save_for_backward(x, centroids, axes, scale, token_mask)
+        ctx.save_for_backward(x, centroids, axes, scale, token_mask, bias)
         return x
 
     @staticmethod
     def backward(ctx, grad_y: Tensor):
-        x, centroids, axes, scale, token_mask = ctx.saved_tensors
+        x, centroids, axes, scale, token_mask, bias = ctx.saved_tensors
         # Eager autograd may hand the same `grad_y` to several consumers, so only a traced graph
         # (where functionalization guards the mutation) may update it in place.
         if torch.compiler.is_compiling():
             grad_x = grad_y.contiguous()
         else:
             grad_x = grad_y.clone(memory_format=torch.contiguous_format)
-        sums, counts, n_eff, diag, rem, axis_pull = _tap_grad(x, grad_x, centroids, axes, scale, token_mask)
+        sums, counts, n_eff, diag, rem, axis_pull = _tap_grad(x, grad_x, centroids, axes, scale, token_mask, bias)
         if axes is None:
             rem = axis_pull = None
-        return grad_x, None, None, None, None, sums, counts, n_eff, diag, rem, axis_pull
+        return grad_x, None, None, None, None, None, sums, counts, n_eff, diag, rem, axis_pull
 
 
 def elsa_tap(x: Tensor, bank: ElsaBank) -> Tensor:
@@ -203,6 +229,7 @@ def elsa_tap(x: Tensor, bank: ElsaBank) -> Tensor:
         bank.axes if track_removal else None,
         bank.scale,
         bank._token_mask,
+        bank.bias,
         bank._acc_sums,
         bank._acc_counts,
         bank._acc_n,
@@ -241,6 +268,8 @@ class ElsaBank:
         engine: str = "polar_sum",
         alpha: float = 0.05,
         rho: float = 1.0,
+        push: float = 0.0,
+        conscience: float = 0.0,
         revival: str = "none",
         revival_every: int = 5,
         seed: int = 0,
@@ -255,6 +284,10 @@ class ElsaBank:
             raise ValueError(f"alpha must be in (0, 1], got {alpha}")
         if rho < 0.0:
             raise ValueError(f"rho must be >= 0, got {rho}")
+        if push < 0.0 or (push > 0.0 and engine != "polar_sum"):
+            raise ValueError(f"push must be >= 0 and needs engine 'polar_sum', got push={push} with {engine!r}")
+        if conscience < 0.0:
+            raise ValueError(f"conscience must be >= 0, got {conscience}")
 
         self.dim = dim
         self.k = num_clusters
@@ -262,6 +295,8 @@ class ElsaBank:
         self.engine = engine
         self.alpha = float(alpha)
         self.rho = float(rho)
+        self.push = float(push)
+        self.conscience = float(conscience)
         self.revival = revival
         self.revival_every = max(1, int(revival_every))
         self.seed = int(seed)
@@ -279,6 +314,8 @@ class ElsaBank:
         )
         self.usage: Tensor = torch.full((self.k,), _INIT_USAGE, dtype=torch.float32, device=self.device)
         self.scale: Tensor = torch.zeros((), dtype=torch.float32, device=self.device)
+        # Conscience assignment bias `conscience * log(usage / mean usage)`; None without a conscience.
+        self.bias: Tensor | None = torch.zeros(self.k, dtype=torch.float32, device=self.device) if conscience > 0.0 else None
 
         if revival == "cost_axis_split":
             self.removal_cost: Tensor | None = torch.zeros(self.k, dtype=torch.float32, device=self.device)
@@ -356,7 +393,10 @@ class ElsaBank:
             mean_count = (total_n / self.k).clamp_min(1e-6)
             self.moment.mul_(decay).add_(sums / mean_count, alpha=alpha)
             self.usage.copy_(new_usage)
-            self.centroids.copy_(F.normalize(self.rho * self.centroids + self.moment, p=2, dim=-1, eps=1e-8))
+            target = self.rho * self.centroids + self.moment
+            if self.push > 0.0:
+                target = target + self.push * centroid_push(self.centroids)
+            self.centroids.copy_(F.normalize(target, p=2, dim=-1, eps=1e-8))
         else:
             # Standard fixed-alpha spherical e-means (control engine).
             touched = counts > 0
@@ -372,6 +412,7 @@ class ElsaBank:
         revivals = torch.zeros((), dtype=torch.float32, device=self.device)
         if self.revival == "cost_axis_split" and self.k >= 2 and (self.step_count % self.revival_every == 0):
             revivals = self._revive_cost_axis()
+        self._refresh_bias()
 
         # On-device telemetry (zero host transfers).
         denom_n = total_n.clamp_min(1.0)
@@ -394,6 +435,11 @@ class ElsaBank:
             step_rad=step_rad,
             revivals=revivals,
         )
+
+    def _refresh_bias(self) -> None:
+        if self.bias is not None:
+            ratio = (self.usage / self.usage.mean().clamp_min(1e-30)).clamp_min(_CONSCIENCE_FLOOR)
+            self.bias.copy_(self.conscience * ratio.log())
 
     @torch.no_grad()
     def _revive_cost_axis(self) -> Tensor:
@@ -486,4 +532,5 @@ class ElsaBank:
             self.removal_cost.copy_(state["removal_cost"].to(device=self.device, dtype=torch.float32))
             self.axis_moment.copy_(state["axis_moment"].to(device=self.device, dtype=torch.float32))
             self.axes.copy_(state["axes"].to(device=self.device, dtype=torch.float32))
+        self._refresh_bias()
         self.zero_grad()
