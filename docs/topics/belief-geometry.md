@@ -179,6 +179,9 @@ above d 256, superposition).
   codebook proposes early are worse than the ones the task finds. The useful force has to carry information the
   site lacks: from the future (the data itself), or from deeper in the model (SRA, `bg5`). That is the `bg6`
   question.
+- **M 128 (measured, seed 1):** too hard for d 256 in 3000 steps. The gap @3000 is .019 for the baseline and .018
+  for the oracle, belief R² at most .28 in both, and the oracle is no faster (384 belief dimensions do not fit
+  linearly in 256). Dropped as a test bed; M 32 stays.
 
 ## Tracked UsuiTrack: `bg4-tracked` (done)
 
