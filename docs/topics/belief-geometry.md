@@ -133,9 +133,10 @@ model is told s; evaluation injects the model's own projection at s = .3 and als
   (4 layers, d 8) and Gemma agree qualitatively.
 - **For us:** the last block's belief-R² drop under UsuiTrack may be this fold (hypothesis; `r2_forecast` tests
   it). A pull toward a row's k-sparse reconstruction removes scatter off the tiled manifold and keeps the
-  position along it, the unsupervised analogue of a conditional mean. UsuiTrack in this toy is never tracked: every
-  block matrix steps in its full space (tracking needs the shorter side above 4× the rank, d > 1024 at
-  `rank_fraction` 1).
+  position along it, the unsupervised analogue of a conditional mean. UsuiTrack in `bg1`–`bg3` is never tracked: every
+  block matrix steps in its full space. The rank is `rank_fraction · sqrt(m n)` in steps of 32 (at least 32), and
+  a matrix goes full once that reaches a quarter of its shorter side. At d 256: `.2` is still full everywhere,
+  `.1` tracks qkv and attn_out at 32, `.05` tracks all four at 32.
 
 ## Self-code screen: `bg3-code` (running)
 
@@ -150,3 +151,11 @@ above d 256, superposition).
 - inject: the loop either finds a useful code (gap @1000 below .025, and `loss_blind` clearly above `loss`, so the
   readers use it) or collapses to few live tiles. I give it the best chance of the three, at k = 8.
 - M 128: the oracle's margin over the baseline widens; if so, it becomes the test bed.
+
+## Tracked UsuiTrack: `bg4-tracked` (running)
+
+Seed 1, M 32: baseline at `rank_fraction` .1 and .05 × UsuiTrack lr 1e-2 / 3e-2; at .05 (all tracked at 32): REPA
+oracle block 2, pull k 8 λ .1, inject k 8. Question (Daniel): the subspace filter leaves directions outside the
+tracked frame dead, so a bottleneck (the 16-token head behind the last block) may starve, and a correct push may
+matter more here than in full space. Expected: tracked baseline slower than full space; the oracle's and the
+self-code arms' margins larger than in `bg3`.
