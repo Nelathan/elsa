@@ -28,10 +28,24 @@ baseline?
     by (1 - s)² / ((1 - s)² + s²), RAD's SNR weight. At evaluation the control is built from the model's own
     projection at noise `--rad-noise`, so no ground truth enters the logged loss or geometry. There is no
     diffusion time in an LM; s plays the role of RAD's t-dependent policy noise and is told to the model.
+- **Self-code** (teacher-free, `--code`): K learned tiles in the RMS-normalized residual after block
+  `--code-layer`. Each row's code is a softmax over its k nearest tiles; its reconstruction c is their weighted mix
+  (k = 1: the nearest tile; k = K: soft over all). The tiles learn as a k-means codebook (gradient only to the
+  tiles), and a tile unused for 200 steps is reset to a current row.
+  - `pull`: λ ‖r − sg(c)‖² pulls each row toward its reconstruction. With k > 1 that is the local span of its
+    nearest tiles, so it removes scatter off the tiled manifold and keeps the position along it (simplex.pub
+    character counts: an SAE of L0 10 leaves gaps, L0 60 follows the helix).
+  - `inject`: the noised reconstruction is added back to the residual, as RAD injects its representation, but
+    built from the model's own code. Forward carries the code, later blocks learn to read it, and the backward
+    carries their need for it into the blocks that make it: a feedback loop with no teacher.
+  - `both`.
 - **Logged every `--eval-every` steps:**
   - validation loss and its gap to the Bayes loss;
   - per residual site (embedding, each block output), the R² of an affine ridge from activations to the true
-    beliefs, fitted on half the validation tokens and scored on the other half.
+    beliefs, fitted on half the validation tokens and scored on the other half (`r2`), and the same for the
+    forecast, the next `--horizon` tokens' Bayes distributions concatenated (`r2_forecast`). Michaud et al.
+    (simplex.pub/character-counts) find early layers place predictive states by their coordinates and later
+    layers by what they predict; a site that keeps the forecast but drops belief directions is doing the latter.
 """
 
 from __future__ import annotations
@@ -115,6 +129,15 @@ class Process:
         """Bayes-optimal next-token distribution `[..., V]` from beliefs `[..., S]`."""
         return torch.einsum("...i,aij->...a", beliefs, self.t)
 
+    def forecast(self, beliefs: torch.Tensor, horizon: int) -> torch.Tensor:
+        """The Bayes distributions of the next `horizon` tokens, concatenated: `[..., horizon * V]`."""
+        move = self.t.sum(0)
+        out, b = [], beliefs
+        for _ in range(horizon):
+            out.append(self.predictive(b))
+            b = b @ move
+        return torch.cat(out, -1)
+
 
 def build_process(a, device) -> Process:
     if a.process == "mess3":
@@ -174,9 +197,48 @@ class Block(nn.Module):
         return x + self.mlp_out(F.relu(self.mlp_in(rms(x))).square())
 
 
+class Code(nn.Module):
+    """k-sparse soft code of RMS-normalized rows over `tiles` learned tiles (module docstring, "Self-code")."""
+
+    def __init__(self, d: int, tiles: int, k: int, tau: float, mode: str):
+        super().__init__()
+        self.k, self.tau, self.mode = k, tau, mode
+        self.tiles = nn.Parameter(torch.randn(tiles, d))
+        self.register_buffer("idle", torch.zeros(tiles, dtype=torch.long))
+        if mode in ("inject", "both"):
+            self.inject = linear(d + 1, d, zero=True)
+        self.pull = self.tile_loss = None
+
+    def forward(self, x: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+        r = rms(x).float()
+        flat = r.flatten(0, 1)
+        dist = torch.cdist(flat, self.tiles.float()).square() / r.shape[-1]  # 2 (1 - cos) scale for unit-RMS rows
+        near, idx = dist.topk(self.k, dim=1, largest=False)
+        w = torch.softmax(-near / self.tau, dim=1)
+        recon = (w[..., None] * self.tiles[idx].float()).sum(1)
+        # codebook: tiles move toward the rows they code, rows feel nothing from this term
+        self.tile_loss = (w.detach() * (flat.detach()[:, None] - self.tiles[idx].float()).square().mean(-1)).sum(1).mean()
+        self.pull = (flat - recon.detach()).square().mean() if self.mode in ("pull", "both") else None
+        if self.training:
+            with torch.no_grad():
+                used = torch.zeros_like(self.idle, dtype=torch.bool)
+                used[idx[:, 0]] = True
+                self.idle = torch.where(used, 0, self.idle + 1)
+                dead = (self.idle > 200).nonzero().squeeze(1)
+                if len(dead):
+                    self.tiles[dead] = flat[torch.randint(len(flat), (len(dead),), device=flat.device)].to(self.tiles.dtype)
+                    self.idle[dead] = 0
+        if self.mode not in ("inject", "both"):
+            return x
+        u = recon.view_as(r)
+        sv = s[:, None, None].to(u.dtype)
+        u = (1 - sv) * u + sv * torch.randn_like(u)
+        return x + self.inject(torch.cat([u, sv.expand(*u.shape[:2], 1)], -1).to(x.dtype))
+
+
 class Transformer(nn.Module):
     def __init__(self, vocab: int, d: int, layers: int, heads: int, length: int, align: str = "none",
-                 align_layer: int = 0, states: int = 0):
+                 align_layer: int = 0, states: int = 0, code: Code | None = None, code_layer: int = 0):
         super().__init__()
         self.embed = nn.Embedding(vocab, d)
         self.blocks = nn.ModuleList(Block(d, heads, length) for _ in range(layers))
@@ -187,8 +249,9 @@ class Transformer(nn.Module):
                                            nn.Linear(2 * d, states))
         if align == "rad":
             self.inject = linear(states + 1, d, zero=True)
+        self.code, self.code_layer = code, code_layer
 
-    def forward(self, tokens: torch.Tensor, keep: bool = False, control=None):
+    def forward(self, tokens: torch.Tensor, keep: bool = False, control=None, code_noise=None):
         """`control` (RAD only) is `(target, s)`: standardized beliefs to noise (None: the model's own projection)
         and the per-sequence noise level `[B]`. Returns logits, the residual sites if `keep`, and the projection."""
         x = self.embed(tokens)
@@ -206,6 +269,8 @@ class Transformer(nn.Module):
                     s = s[:, None, None].to(u.dtype)
                     u = (1 - s) * u + s * torch.randn_like(u)
                     x = x + self.inject(torch.cat([u, s.expand(*u.shape[:2], 1)], -1))
+            if self.code is not None and i + 1 == self.code_layer:
+                x = self.code(x, code_noise)
         logits = self.head(rms(x)).float()
         return logits, sites, proj
 
@@ -260,6 +325,7 @@ def evaluate(model, proc, val, a, std) -> dict:
     pred = proc.predictive(beliefs[:, :-1])
     bayes = -(pred.gather(-1, tokens[:, 1:, None]).clamp_min(1e-30).log()).mean().item()
     target = beliefs[:, :-1].flatten(0, 1)
+    forecast = proc.forecast(beliefs[:, :-1], a.horizon).flatten(0, 1)
 
     def run(source: str, noise: float, keep: bool):
         losses, sites_all, proj_err = [], None, []
@@ -268,7 +334,8 @@ def evaluate(model, proc, val, a, std) -> dict:
             control = None
             if a.align == "rad":
                 control = (std(bel) if source == "teacher" else None, torch.full((len(tok),), noise, device=tok.device))
-            logits, sites, proj = model(tok[:, :-1], keep=keep, control=control)
+            code_noise = torch.full((len(tok),), noise, device=tok.device)
+            logits, sites, proj = model(tok[:, :-1], keep=keep, control=control, code_noise=code_noise)
             losses.append(F.cross_entropy(logits.flatten(0, 1), tok[:, 1:].flatten(), reduction="sum"))
             if proj is not None:
                 proj_err.append((proj.float() - std(bel)).square().mean())
@@ -279,11 +346,13 @@ def evaluate(model, proc, val, a, std) -> dict:
         return loss, sites_all, (torch.stack(proj_err).mean().item() if proj_err else None)
 
     loss, sites_all, proj_mse = run("own", a.rad_noise, keep=True)
-    row = {"loss": loss, "bayes": bayes, "gap": loss - bayes, "r2": [belief_r2(z, target) for z in sites_all]}
+    row = {"loss": loss, "bayes": bayes, "gap": loss - bayes, "r2": [belief_r2(z, target) for z in sites_all],
+           "r2_forecast": [belief_r2(z, forecast) for z in sites_all]}
     if proj_mse is not None:
         row["proj_mse"] = proj_mse
-    if a.align == "rad":
+    if a.align == "rad" or a.code in ("inject", "both"):
         row["loss_blind"] = run("own", 1.0, keep=False)[0]
+    if a.align == "rad":
         row["loss_teacher"] = run("teacher", a.rad_noise, keep=False)[0]
     model.train()
     return row
@@ -320,15 +389,24 @@ def main() -> None:
     p.add_argument("--align-layer", type=int, default=2, help="the projector reads the residual after this block")
     p.add_argument("--align-lam", type=float, default=0.5)
     p.add_argument("--rad-noise", type=float, default=0.3, help="control noise at evaluation (RAD's beta_inf role)")
+    p.add_argument("--horizon", type=int, default=8, help="tokens ahead in the forecast R²")
+    p.add_argument("--code", choices=["none", "pull", "inject", "both"], default="none")
+    p.add_argument("--code-layer", type=int, default=2)
+    p.add_argument("--code-tiles", type=int, default=128)
+    p.add_argument("--code-k", type=int, default=8, help="tiles per row; = --code-tiles for a soft code over all")
+    p.add_argument("--code-tau", type=float, default=0.1, help="softmax temperature on the 2(1 - cos) distance")
+    p.add_argument("--code-lam", type=float, default=0.1, help="pull strength")
     a = p.parse_args()
+    assert a.align == "none" or a.code == "none", "one intervention at a time"
 
     device = torch.device("cuda")
     torch.manual_seed(a.seed)
     proc = build_process(a, device)
     val = proc.sample(a.val_seqs, a.length + 1, torch.Generator(device=device).manual_seed(10_000 + a.world_seed))
     data_gen = torch.Generator(device=device).manual_seed(a.seed)
+    code = Code(a.d, a.code_tiles, a.code_k, a.code_tau, a.code) if a.code != "none" else None
     model = Transformer(proc.vocab, a.d, a.layers, a.heads, a.length, a.align, a.align_layer,
-                        proc.states).to(device)
+                        proc.states, code, a.code_layer).to(device)
     opts, peaks = build_optimizers(model, a, device)
     # beliefs standardized per channel with fixed validation statistics (no statistics over the sequence: causal)
     flat = val[1].flatten(0, 1)
@@ -339,7 +417,8 @@ def main() -> None:
 
     name = "-".join([f"seed{a.seed:02d}", a.process] + (
         [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
-        [f"{a.align}{a.align_layer}-lam{a.align_lam:g}"] if a.align != "none" else []))
+        [f"{a.align}{a.align_layer}-lam{a.align_lam:g}"] if a.align != "none" else []) + (
+        [f"code{a.code}{a.code_layer}-k{a.code_k}of{a.code_tiles}-lam{a.code_lam:g}"] if a.code != "none" else []))
     a.out.mkdir(parents=True, exist_ok=True)
     log, t0 = [], time.time()
     for step in range(a.steps + 1):
@@ -348,19 +427,24 @@ def main() -> None:
             log.append(row)
             extra = "".join(f" {k} {row[k]:.4f}" for k in ("proj_mse", "loss_blind", "loss_teacher") if k in row)
             print(f"{step:6d} loss {row['loss']:.4f} gap {row['gap']:.4f} r2 "
-                  + " ".join(f"{r:.3f}" for r in row["r2"]) + extra, flush=True)
+                  + " ".join(f"{r:.3f}" for r in row["r2"]) + " fc " + " ".join(f"{r:.3f}" for r in row["r2_forecast"])
+                  + extra, flush=True)
         if step == a.steps:
             break
         tokens, beliefs = proc.sample(a.batch, a.length + 1, data_gen)
         target = std(beliefs[:, :-1])
         s = torch.rand(a.batch, device=device)
-        logits, _, proj = model(tokens[:, :-1], control=(target, s) if a.align == "rad" else None)
+        logits, _, proj = model(tokens[:, :-1], control=(target, s) if a.align == "rad" else None, code_noise=s)
         loss = F.cross_entropy(logits.flatten(0, 1), tokens[:, 1:].flatten())
         if a.align == "repa":
             loss = loss + a.align_lam * (proj.float() - target).square().mean()
         elif a.align == "rad":
             w = (1 - s).square() / ((1 - s).square() + s.square())
             loss = loss + a.align_lam * (w[:, None, None] * (proj.float() - target).square()).mean()
+        if model.code is not None:
+            loss = loss + model.code.tile_loss
+            if model.code.pull is not None:
+                loss = loss + a.code_lam * model.code.pull
         loss.backward()
         f = lr_factor(step, a)
         for opt, peak in zip(opts, peaks):
