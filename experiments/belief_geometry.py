@@ -26,6 +26,10 @@ baseline?
   - `sra`: teacher-free (SRA, Jiang et al. 2025): the projector regresses, by REPA's cosine, the RMS-normalized
     residual of an EMA copy of the model after the deeper block `--sra-target`, on the same tokens. SRA's table:
     a deeper EMA target helps, the same layer hurts; `--sra-target` = `--align-layer` is that control.
+  - `mtp`: teacher-free, from the data alone: the projector predicts the next `--mtp-horizon` tokens by cross
+    entropy. A predictive state is by definition a sufficient statistic of the future, and in this toy the
+    future's distribution is linear in the joint belief, so this asks the residual at the site for exactly the
+    belief geometry, with no teacher (multi-token prediction moved from the top to mid depth).
   - `rad`: RAD (Representation-Augmented Diffusions, 2611.38485) carried to next-token prediction. Each training
     sequence draws a noise level s ~ U(0, 1); the control u = (1 - s) b + s ε, built from the *true* beliefs b
     (reference policy), is added to the residual after the projector through a zero-initialized linear map that
@@ -247,9 +251,11 @@ class Code(nn.Module):
         dist = torch.cdist(flat, self.tiles.float()).square() / r.shape[-1]  # 2 (1 - cos) scale for unit-RMS rows
         near, idx = dist.topk(self.k, dim=1, largest=False)
         w = torch.softmax(-near / self.tau, dim=1)
-        recon = (w[..., None] * self.tiles[idx].float()).sum(1)
+        dense = torch.zeros_like(dist).scatter(1, idx, w)  # rows × tiles: k = tiles must not gather rows × k × d
+        recon = dense @ self.tiles.float()
         # codebook: tiles move toward the rows they code, rows feel nothing from this term
-        self.tile_loss = (w.detach() * (flat.detach()[:, None] - self.tiles[idx].float()).square().mean(-1)).sum(1).mean()
+        far = torch.cdist(flat.detach(), self.tiles.float()).square() / r.shape[-1]
+        self.tile_loss = (dense.detach() * far).sum(1).mean()
         self.pull = (flat - recon.detach()).square().mean() if self.mode in ("pull", "both") else None
         if not self.training and self.hits is not None:
             self.hits += torch.bincount(idx[:, 0], minlength=len(self.hits))
@@ -268,16 +274,26 @@ class Code(nn.Module):
         return x + self.inject(torch.cat([u, sv.expand(*u.shape[:2], 1)], -1).to(x.dtype))
 
 
+def mtp_loss(proj: torch.Tensor, tokens: torch.Tensor, horizon: int) -> torch.Tensor:
+    """Mean cross entropy of `proj` (batch, length, horizon · vocab) at position t predicting tokens[t + j],
+    j = 1 … horizon, over the offsets that fall inside the sequence (`tokens` is one longer than `proj`)."""
+    length = proj.shape[1]
+    logits = proj.float().unflatten(-1, (horizon, -1))
+    losses = [F.cross_entropy(logits[:, :length + 1 - j, j - 1].flatten(0, 1), tokens[:, j:length + 1].flatten())
+              for j in range(1, horizon + 1)]
+    return torch.stack(losses).mean()
+
+
 class Transformer(nn.Module):
     def __init__(self, vocab: int, d: int, layers: int, heads: int, length: int, align: str = "none",
                  align_layer: int = 0, states: int = 0, code: Code | None = None, code_layer: int = 0,
-                 proj: str = "mlp"):
+                 proj: str = "mlp", mtp_horizon: int = 0):
         super().__init__()
         self.embed = nn.Embedding(vocab, d)
         self.blocks = nn.ModuleList(Block(d, heads, length) for _ in range(layers))
         self.head = linear(d, vocab, zero=True)
         self.align, self.align_layer = align, align_layer
-        out = d if align == "sra" else states
+        out = {"sra": d, "mtp": mtp_horizon * vocab}.get(align, states)
         if align != "none" and proj == "mlp":  # REPA's projector shape: two hidden layers, SiLU
             self.projector = nn.Sequential(nn.Linear(d, 2 * d), nn.SiLU(), nn.Linear(2 * d, 2 * d), nn.SiLU(),
                                            nn.Linear(2 * d, out))
@@ -373,7 +389,7 @@ def evaluate(model, proc, val, a, std) -> dict:
             code_noise = torch.full((len(tok),), noise, device=tok.device)
             logits, sites, proj = model(tok[:, :-1], keep=keep, control=control, code_noise=code_noise)
             losses.append(F.cross_entropy(logits.flatten(0, 1), tok[:, 1:].flatten(), reduction="sum"))
-            if proj is not None and a.align != "sra":
+            if proj is not None and a.align not in ("sra", "mtp"):
                 proj_err.append((proj.float() - std(bel)).square().mean())
             if keep:
                 flat = [z.flatten(0, 1).float() for z in sites]
@@ -431,7 +447,8 @@ def main() -> None:
     p.add_argument("--cooldown", type=float, default=0.2)
     p.add_argument("--eval-every", type=int, default=100)
     p.add_argument("--val-seqs", type=int, default=512)
-    p.add_argument("--align", choices=["none", "repa", "rad", "sra"], default="none")
+    p.add_argument("--align", choices=["none", "repa", "rad", "sra", "mtp"], default="none")
+    p.add_argument("--mtp-horizon", type=int, default=8, help="tokens ahead the mtp projector predicts")
     p.add_argument("--proj", choices=["mlp", "stiefel"], default="mlp")
     p.add_argument("--sra-target", type=int, default=4, help="EMA teacher's block whose output is the target")
     p.add_argument("--sra-decay", type=float, default=0.995)
@@ -455,7 +472,7 @@ def main() -> None:
     data_gen = torch.Generator(device=device).manual_seed(a.seed)
     code = Code(a.d, a.code_tiles, a.code_k, a.code_tau, a.code) if a.code != "none" else None
     model = Transformer(proc.vocab, a.d, a.layers, a.heads, a.length, a.align, a.align_layer,
-                        proc.states, code, a.code_layer, a.proj).to(device)
+                        proc.states, code, a.code_layer, a.proj, a.mtp_horizon).to(device)
     opts, peaks = build_optimizers(model, a, device)
     ema = None
     if a.align == "sra":
@@ -470,7 +487,7 @@ def main() -> None:
     name = "-".join([f"seed{a.seed:02d}", a.process] + (
         [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
         [f"rf{a.rank_fraction:g}"] if a.opt == "usuitrack" and a.rank_fraction != 1.0 else []) + (
-        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + ("-stiefel" if a.proj == "stiefel" else "") + f"-lam{a.align_lam:g}"]
+        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + (f"h{a.mtp_horizon}" if a.align == "mtp" else "") + ("-stiefel" if a.proj == "stiefel" else "") + f"-lam{a.align_lam:g}"]
         if a.align != "none" else []) + (
         [f"code{a.code}{a.code_layer}-k{a.code_k}of{a.code_tiles}-lam{a.code_lam:g}"] if a.code != "none" else []))
     a.out.mkdir(parents=True, exist_ok=True)
@@ -497,6 +514,8 @@ def main() -> None:
             with torch.no_grad():
                 teacher = rms(ema(tokens[:, :-1], keep=True)[1][a.sra_target]).float()
             loss = loss + a.align_lam * (1 - F.cosine_similarity(proj.float(), teacher, dim=-1)).mean()
+        elif a.align == "mtp":
+            loss = loss + a.align_lam * mtp_loss(proj, tokens, a.mtp_horizon)
         elif a.align == "rad":
             w = (1 - s).square() / ((1 - s).square() + s.square())
             loss = loss + a.align_lam * (w[:, None, None] * (proj.float() - target).square()).mean()
