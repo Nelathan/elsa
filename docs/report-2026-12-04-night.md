@@ -70,28 +70,46 @@ The toy can see a good target, so it can judge teacher-free ones.
 RAD's injection adds nothing over REPA here. Its readers get within .0045 of Bayes when fed the true beliefs;
 the model's own projection is the weak link. That matches RAD's own on-policy ablation.
 
+**Self-codes do not help, and pulling hurts** (seed 1, full rank):
+
+| arm | gap @1000 | gap @3000 | block-2 belief R² | block-3 R² .8 at |
+|---|---|---|---|---|
+| baseline | .025 | .0083 | .27 | step 700 |
+| pull toward k-8 code, λ .1 | .028 | .0083 | .14 | never |
+| pull toward k-8 code, λ 1 | .031 | .0111 | .10 | never |
+| inject k-8 code (your feedback loop) | .025 | .0087 | .32 | step 600 |
+
+- Pulling toward a learned codebook flattens the belief geometry, at k = 8 as at k = 1. The codebook learns the
+  early, unformed residual, and the pull freezes the residual to it. I had predicted k = 8 would survive; it
+  did not.
+- The injection loop runs, but the later blocks barely read the code: replacing it with noise costs .0003. They
+  have no reason to read it, because the code is a function of the residual they already see.
+- **The lesson** (hypothesis, but RAD's on-policy ablation says the same): a force built from the site's own
+  state carries no new information, so it can only reshape, and the early shapes are wrong. The force has to
+  bring information the site lacks: from the future, or from deeper in the model.
+
+**All-tracked UsuiTrack (rank 32) is twice as slow** at d 256 (gap @3000 .016 against .008); lr 3e-2 helps only a
+little. The oracle keeps the same relative margin there, so tracking does not make a correct push matter more.
+One thing you predicted shows up: the full-rank last block drops belief R² from .84 to .71 while keeping
+forecast R² at .91. It discards the parts of the belief that don't matter for the future. The rank-32 runs never
+get that far.
+
 ## Running and queued
 
-**`bg3-code`, self-codes.** 128 learned tiles in the residual after block 2:
-- pull each row toward its k-sparse reconstruction;
-- inject the noised reconstruction back (RAD's loop with the model's own code);
-- do both;
-- each with k = 1, 8 and soft;
-- plus the 128-component mixture, whose beliefs exceed d.
+**`bg5-self` (running).** An SRA-style target, the EMA model's deeper block (2→4 and 2→3, plus the same-layer
+control 2→2), and rigid Stiefel heads on SRA and on the oracle. Prediction: 2→4 lands between the baseline and
+the oracle, and 2→2 does nothing.
 
-**`bg4-tracked`.** All-tracked UsuiTrack (rank 32): the baseline, the oracle and the k-8 self-codes.
-
-**`bg5-self`, after bg4.** An SRA-style target: the EMA model's deeper block, 2→4 and 2→3, plus the same-layer
-control 2→2. Rigid heads on SRA and on the oracle.
-
-**Predictions** (written before the runs):
-- k = 1 behaves like ELSA: flat geometry and no gain.
-- k = 8 inject is the best chance among the self-codes.
-- SRA 2→4 sits between the baseline and the oracle, and 2→2 does nothing.
-- The rigid oracle head gives more block-2 geometry than the MLP head.
+**`bg6-mtp` (queued), the teacher-free future.** A predictive state is by definition a sufficient statistic of the
+future. So block 2 gets a head that predicts the next H tokens (multi-token prediction moved to mid depth), with
+no teacher, only the data. The arms are H 1, 8 and 32, a rigid head, block 1, and a stronger λ.
+- Prediction: H 8 forms the geometry sooner (block-3 R² .8 by step 500) and lands at about .022 gap @1000,
+  between the baseline and the oracle.
+- If this works, the DiT analogue is clear: ask a mid-depth site to predict the denoising target at *other*
+  noise levels, a future in t rather than in tokens.
 
 ## Notes
 
-- A bug in the first bg3 runs: tile revival during forward broke backward. Fixed, and the affected runs are
-  rerun.
+- Two bugs in bg3: tile revival during forward broke backward, and the soft code (k 128) ran out of memory.
+  Both are fixed, and the affected runs are queued again in bg6.
 - Optional later: the structure UsuiTrack built in the nanodit 1-epoch runs' meta latents.

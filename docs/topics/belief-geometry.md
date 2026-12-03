@@ -138,7 +138,7 @@ model is told s; evaluation injects the model's own projection at s = .3 and als
   a matrix goes full once that reaches a quarter of its shorter side. At d 256: `.2` is still full everywhere,
   `.1` tracks qkv and attn_out at 32, `.05` tracks all four at 32.
 
-## Self-code screen: `bg3-code` (running)
+## Self-code screen: `bg3-code` (done except M 128; k = 128 and inject k = 1 rerun in `bg6`)
 
 Seed 1, block 2, 128 tiles, τ .1: pull k ∈ {1, 8, 128} × λ ∈ {.1, 1}; inject k ∈ {1, 8, 128}; both (k 8, λ .1 /
 1); baseline and REPA oracle re-run with `r2_forecast`; M 128 baseline and REPA oracle (beliefs of dimension 384
@@ -152,13 +152,61 @@ above d 256, superposition).
   readers use it) or collapses to few live tiles. I give it the best chance of the three, at k = 8.
 - M 128: the oracle's margin over the baseline widens; if so, it becomes the test bed.
 
-## Tracked UsuiTrack: `bg4-tracked` (running)
+**Result (seed 1; sites are the embedding and blocks 1–4):**
+
+| arm | gap @200 | @500 | @1000 | @3000 | block-3 R² .8 at | belief R² final | forecast R² final |
+|---|---|---|---|---|---|---|---|
+| base | .064 | .037 | .025 | .0083 | 700 | .27 .59 .84 .71 | .64 .73 .88 .91 |
+| REPA oracle, block 2 | .054 | .030 | .019 | .0064 | 300 | .46 .86 .92 .74 | .68 .89 .95 .93 |
+| pull k 1, λ .1 | .076 | .038 | .026 | .0083 | – | .13 .35 .78 .71 | .59 .62 .82 .90 |
+| pull k 1, λ 1 | .101 | .047 | .031 | .0112 | – | .11 .16 .61 .68 | .49 .52 .73 .87 |
+| pull k 8, λ .1 | .075 | .039 | .028 | .0083 | – | .14 .32 .77 .72 | .60 .56 .81 .90 |
+| pull k 8, λ 1 | .103 | .047 | .031 | .0111 | – | .10 .13 .58 .67 | .47 .50 .72 .86 |
+| inject k 8 | .066 | .038 | .025 | .0087 | 600 | .32 .66 .87 .72 | .65 .76 .89 .91 |
+| both k 8, λ .1 | .073 | .040 | .026 | .0090 | – | .15 .32 .78 .72 | .61 .56 .83 .90 |
+| both k 8, λ 1 | .097 | .046 | .032 | .0119 | – | .08 .10 .59 .68 | .41 .44 .73 .86 |
+
+- **Pull flattens the geometry, at k 8 as at k 1 (measured).** Block-2 belief R² halves (.27 → .13) at λ .1 and
+  collapses at λ 1; block 3 never reaches .8; the gap is no better early and worse at λ 1. The k-sparse span
+  did not save the manifold: with 128 tiles learned as a codebook on an unformed residual, the pull fixes the
+  residual to the codebook's early, wrong shape. Prediction for k 1 held; for k 8 it failed.
+- **Inject k 8 is neutral on the loss and slightly positive on geometry (measured, one seed).** Block-3 R² .8 at
+  600 against 700, block-2 R² .32 against .27, gap identical. `loss_blind` (code replaced by noise) is only .0003
+  above `loss`: the readers barely use the code. They have no reason to: the code is a function of the same
+  residual they already read.
+- **What this says (hypothesis, consistent with RAD's on-policy ablation and both bg2 and bg3):** a target or
+  injection built from the same site's own state adds no information, so it can only reshape, and the shapes a
+  codebook proposes early are worse than the ones the task finds. The useful force has to carry information the
+  site lacks: from the future (the data itself), or from deeper in the model (SRA, `bg5`). That is the `bg6`
+  question.
+
+## Tracked UsuiTrack: `bg4-tracked` (done)
 
 Seed 1, M 32: baseline at `rank_fraction` .1 and .05 × UsuiTrack lr 1e-2 / 3e-2; at .05 (all tracked at 32): REPA
 oracle block 2, pull k 8 λ .1, inject k 8. Question (Daniel): the subspace filter leaves directions outside the
 tracked frame dead, so a bottleneck (the 16-token head behind the last block) may starve, and a correct push may
 matter more here than in full space. Expected: tracked baseline slower than full space; the oracle's and the
 self-code arms' margins larger than in `bg3`.
+
+**Result (seed 1; `.1` runs dropped, Daniel: full rank and all-tracked only):**
+
+| arm, `rank_fraction` .05 | gap @200 | @500 | @1000 | @3000 | belief R² final | forecast R² final |
+|---|---|---|---|---|---|---|
+| UsuiTrack 1e-2 | .125 | .069 | .047 | .0163 | .27 .47 .66 .78 | .63 .74 .85 .92 |
+| UsuiTrack 3e-2 | .101 | .060 | .045 | .0151 | .29 .65 .78 .84 | .64 .81 .87 .93 |
+| REPA oracle, block 2 (1e-2) | .110 | .060 | .040 | .0133 | .34 .66 .76 .82 | .66 .84 .89 .93 |
+| pull k 8, λ .1 (1e-2) | .144 | .084 | .053 | .0203 | .23 .29 .56 .78 | .62 .65 .80 .91 |
+| inject k 8 (1e-2) | .125 | .075 | .050 | .0177 | .27 .50 .65 .77 | .65 .76 .85 .92 |
+
+- **All-tracked at rank 32 is about twice as slow as full space** (gap @3000 .016 against .008); a higher lr
+  recovers little. The strongest baseline at d 256 is full rank; later arms run there.
+- **The oracle keeps its relative margin** (−18 % @3000, against −23 % in full space), so the tracked regime
+  does not make a correct push matter more here. Self-codes stay neutral to harmful, as in full space.
+- **The last-block drop is a full-space thing (measured):** tracked runs keep block-4 belief R² at .78–.84,
+  full-space runs fall from .84 to .71 between blocks 3 and 4. Forecast R² at block 4 is .91–.93 in both, so the
+  full-space last block keeps the part of the belief that matters for the future and discards the rest (the
+  forecast is a linear, lower-rank map of the joint belief: components whose futures look alike merge). The
+  rank-32 frame does not get that far in 3000 steps. Consistent with Daniel's bottleneck reading (hypothesis).
 
 ## Reading: OrthoSphere (Clifford 2026, `sources/orthosphere/`)
 
@@ -175,7 +223,7 @@ self-code arms' margins larger than in `bg3`.
   to "contain the structure, do not become it" than either the MLP head or ELSA's direct pull. The polar
   retraction is the same operation UsuiTrack uses for its steps.
 
-## Self-targets and rigid heads: `bg5-self` (queued after `bg4`)
+## Self-targets and rigid heads: `bg5-self` (running)
 
 Seed 1, M 32, full-rank UsuiTrack, block 2, λ .5: SRA 2→4 (MLP head), 2→4 (Stiefel), 2→3, 2→2 (SRA's same-layer
 control); REPA oracle with a Stiefel head.
@@ -188,3 +236,23 @@ control); REPA oracle with a Stiefel head.
   own scale, in a subspace). The loss gain is at least the MLP head's.
 - Stiefel SRA 2→4: a stronger constraint. It helps if block 4's geometry is a rotation of what block 2 can
   already hold, and hurts if block 4 is a forecast-folded version of it.
+
+## Teacher-free future: `bg6-mtp` (queued after `bg3` and `bg5`)
+
+The self-code result says the force must carry information the site lacks. The cleanest teacher-free source is
+the data's future: a predictive state *is* a sufficient statistic of the future, and here the next tokens'
+distribution is linear in the joint belief over (component, state). `--align mtp` has the projector at block 2
+predict the next H tokens by cross entropy (multi-token prediction moved to mid depth).
+
+Seed 1, M 32, full-rank UsuiTrack 1e-2, λ .5: block 2 with H ∈ {1, 8, 32}; H 8 with a Stiefel head; block 1 at H
+8; block 2 H 8 at λ 2. Plus the bg3 reruns: inject k 1 and k 128, pull k 128 λ .1.
+
+**Expected, written before the runs:**
+- H 8 at block 2 forms the geometry sooner than the baseline (block-3 R² .8 by step 500) and lowers the gap
+  @1000 to about .022, between the baseline and the oracle: the information is real, but noisy (sampled tokens,
+  not distributions).
+- H 1 helps less than H 8: next-token alone is what the head already asks for, so H 1 mostly adds a shortcut
+  path, while far horizons separate the components (stickiness shows only over many steps).
+- H 32 helps the component part of the belief and is noisier; roughly equal to H 8.
+- The Stiefel head forces the forecast logits to be a rotation of the residual: if the residual must hold the
+  belief linearly, that is the right constraint, and it beats the MLP head on block-2 R².

@@ -30,9 +30,10 @@ the same data? That is REPA's effect without REPA's teacher, for a DiT or a lang
 **Overnight 2026-12-03 → 04 (Daniel asleep, released to work through the night): after every compaction, make
 this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
 
-- **`bg4-tracked` (running):** UsuiTrack all-tracked (`rank_fraction` .05) baseline, oracle and self-code arms.
-- **`bg3-code` (running):** teacher-free self-code arms (pull toward the k-sparse reconstruction, inject it
-  back as RAD does, both), forecast R², and the harder M 128 mixture. Predictions in the topic file.
+- **`bg3-code` / `bg4-tracked` (done):** self-codes neutral (inject) to harmful (pull flattens the geometry);
+  all-tracked UsuiTrack is 2× slower at d 256, so full rank stays the baseline.
+- **`bg5-self` (running):** SRA deeper-EMA targets, rigid heads. **`bg6-mtp` (queued):** teacher-free mid-depth
+  multi-token prediction. Predictions in the topic file.
 - **Lab commits:** experiment code is committed on `lab` as it stabilizes; `main` stays clean and is Daniel's.
 - **`sf5-screen` / `jobs-ext`:** the last sparse-feature runs; their numbers go into the blog's toy section.
 
@@ -40,7 +41,7 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
 
 | topic | gist |
 |---|---|
-| [Belief geometry](docs/topics/belief-geometry.md) | **Active.** Next-token toy with exact belief geometry and Bayes loss (mixture of sticky HMMs). REPA to the true beliefs forms the geometry 2.3× sooner and cuts the loss gap 15–20 %; RAD-style injection adds nothing over it here. Simplex post read verbatim: k-sparse tiles follow a manifold, 1-sparse quantizes it. Self-code arms running. |
+| [Belief geometry](docs/topics/belief-geometry.md) | **Active.** Next-token toy with exact belief geometry and Bayes loss (mixture of sticky HMMs). REPA to the true beliefs forms the geometry 2.3× sooner and cuts the loss gap 15–20 %; RAD-style injection adds nothing over it here. Self-codes from the site's own state add no information: pull flattens the geometry, inject is neutral. Next: information from deeper (SRA) and from the future (mid-depth multi-token prediction). |
 | [Sparse-feature toy](docs/topics/sparse-features.md) | Label-starved regression through a random dictionary. k-sparse beats 1-sparse pulls on known features (.459 against .556); REPA to a self-learned dictionary with an unlabelled pool .443. A statement about shape, measured on AdamW, not about speed. |
 | [mod 97 microscope](docs/topics/mod97.md) | Closed. Under AdamW, ELSA groks ~3× faster and frozen random centroids do the same (dynamics, not archetypes). Under UsuiTrack ELSA is neutral and collapses block 1's MLP (signal count 63–79 → 4–9), whatever the row space. |
 | [Blog post and audit](docs/topics/blog.md) | `docs/blog/2026-12-03-structure-from-scratch.md`, rewritten after Daniel's review; the list of claims checked against the logs. |
