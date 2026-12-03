@@ -112,4 +112,10 @@ no teacher, only the data. The arms are H 1, 8 and 32, a rigid head, block 1, an
 
 - Two bugs in bg3: tile revival during forward broke backward, and the soft code (k 128) ran out of memory.
   Both are fixed, and the affected runs are queued again in bg6.
-- Optional later: the structure UsuiTrack built in the nanodit 1-epoch runs' meta latents.
+- **nanodit meta channels** (weights only, because the image drive wasn't mounted;
+  `docs/topics/nanodit-meta.md`). Over the a5 pass, the meta reads and writes narrow from about 390 to 165
+  effective directions of 640. Block 0 reads mostly the raw patch. No block's reads line up with any earlier
+  block's writes beyond chance, so the meta channels are a broadcast medium, not a wired bus. The narrowing has
+  the size of UsuiTrack's frames, and may be their imprint.
+- **M 128** is too hard for d 256 in 3000 steps (gap .019, belief R² .28 at best), and the oracle doesn't help
+  there either. M 32 stays the test bed.
