@@ -159,3 +159,32 @@ oracle block 2, pull k 8 λ .1, inject k 8. Question (Daniel): the subspace filt
 tracked frame dead, so a bottleneck (the 16-token head behind the last block) may starve, and a correct push may
 matter more here than in full space. Expected: tracked baseline slower than full space; the oracle's and the
 self-code arms' margins larger than in `bg3`.
+
+## Reading: OrthoSphere (Clifford 2026, `sources/orthosphere/`)
+
+- **Claim (page and paper, read):** aligning frozen encoders with unconstrained contrastive heads "erase[s] 32–64%
+  of each encoder's original local neighborhoods". Rigid maps onto a shared sphere keep them (intra-modal k-NN
+  overlap 1.000). Wide row-orthonormal maps (d* < d) discard nuisance and stay an exact isometry inside the kept
+  subspace; on VGGSound they beat converged CLIP (42.2 % against 39.3 %, 5 seeds).
+- **Online form:** a local delta pull toward the shared target, then one cubic Newton–Schulz step back to the
+  Stiefel manifold. Stable forever for a = η/(1 + φ) ≤ 1/9 (Theorem 1). CumNS keeps a running cross-covariance and
+  retracts it by periodic Newton–Schulz polar steps, with no SVD and no replay.
+- **What it says for us:** REPA's and SRA's MLP heads are the warping kind. They let the residual satisfy the
+  alignment in any warped form, which is a weak constraint on geometry. A rigid head forces the residual to hold
+  the target's neighbourhoods isometrically in a subspace, and leaves the rest of the stream free. That is closer
+  to "contain the structure, do not become it" than either the MLP head or ELSA's direct pull. The polar
+  retraction is the same operation UsuiTrack uses for its steps.
+
+## Self-targets and rigid heads: `bg5-self` (queued after `bg4`)
+
+Seed 1, M 32, full-rank UsuiTrack, block 2, λ .5: SRA 2→4 (MLP head), 2→4 (Stiefel), 2→3, 2→2 (SRA's same-layer
+control); REPA oracle with a Stiefel head.
+
+**Expected, written before the runs:**
+- SRA 2→4 helps less than the oracle but beats the baseline: gap @1000 about .023 against .025–.027. 2→2 does
+  nothing or hurts, as in SRA's table. A null across all SRA arms would mean the EMA's deeper layer carries
+  nothing early blocks lack in this toy: 4 blocks may be too shallow for depth to add information.
+- Stiefel REPA oracle: block-2 belief R² higher than with the MLP head (the beliefs must sit linearly, at their
+  own scale, in a subspace). The loss gain is at least the MLP head's.
+- Stiefel SRA 2→4: a stronger constraint. It helps if block 4's geometry is a rotation of what block 2 can
+  already hold, and hurts if block 4 is a forecast-folded version of it.
