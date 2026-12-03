@@ -50,9 +50,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geometry as G  # noqa: E402
 
 
+def tap(bank: ElsaBank, row: torch.Tensor) -> torch.Tensor:
+    """`row` through the bank's tap. With `bank.chan_var` set (`--elsa-norm std`), ELSA sees each channel divided by
+    its running standard deviation `sigma` (a constant of the step): `tap(row / sigma) * sigma` is `row` in the
+    forward, and adds ELSA's gradient on the standardized row, divided by `sigma`, in the backward."""
+    var = getattr(bank, "chan_var", None)
+    if var is None:
+        return bank.tap(row)
+    if torch.is_grad_enabled():
+        with torch.no_grad():
+            v = row.detach().float().var(dim=0)
+            var.copy_(v if bank.chan_fresh else var.lerp(v, 0.01))
+            bank.chan_fresh = False
+    sigma = var.clamp_min(1e-2 * var.mean()).sqrt().to(row.dtype)
+    return bank.tap(row / sigma) * sigma
+
+
 def tap_row(x: torch.Tensor, pos: int, bank: ElsaBank) -> torch.Tensor:
     """`x[:, pos]` through the bank's tap, the rest unchanged."""
-    return torch.cat([x[:, :pos], bank.tap(x[:, pos]).unsqueeze(1), x[:, pos + 1 :]], dim=1)
+    return torch.cat([x[:, :pos], tap(bank, x[:, pos]).unsqueeze(1), x[:, pos + 1 :]], dim=1)
 
 
 class TappedAttention(MultiHeadAttention):
@@ -71,7 +87,7 @@ class TappedAttention(MultiHeadAttention):
         if self.bank is not None:
             p = self.pos
             row = attention[:, :, p, : p + 1].reshape(batch_size, -1)
-            row = self.bank.tap(row).view(batch_size, self.n_heads, 1, p + 1)
+            row = tap(self.bank, row).view(batch_size, self.n_heads, 1, p + 1)
             attention = torch.cat(
                 [attention[:, :, :p], torch.cat([row, attention[:, :, p : p + 1, p + 1 :]], dim=-1), attention[:, :, p + 1 :]],
                 dim=2,
@@ -272,6 +288,10 @@ def main() -> None:
     p.add_argument("--lam", type=float, default=1.0, help="ELSA strength after the paper's ramp")
     p.add_argument("--k", type=int, default=32)
     p.add_argument("--alpha", type=float, default=0.05)
+    p.add_argument("--freeze-centroids", action="store_true",
+                   help="control: keep the random initial centroids (same force, no learned archetypes)")
+    p.add_argument("--elsa-norm", choices=["l2", "std"], default="l2",
+                   help="std: ELSA sees channels divided by their running std (removes the one-channel shortcut)")
     p.add_argument("--revival", default="none")
     p.add_argument("--push", type=float, default=0.0, help="repulsion between a bank's centroids (ElsaBank push)")
     p.add_argument("--period", type=int, default=1, help="ELSA taps every P-th step only")
@@ -302,6 +322,10 @@ def main() -> None:
     cfg = ExperimentConfig(seed=a.seed, treatment="baseline", weight_decay=a.wd, max_steps=a.max_steps)
     batches = BatchStream(data.train, device, cfg.batch_seed)
     elsa = attach(model, a.site, a.k, a.revival, a.alpha, a.push, a.conscience, device) if a.site != "none" else None
+    frozen = {n: b.centroids.clone() for n, b in elsa.banks.items()} if a.freeze_centroids else None
+    if a.elsa_norm == "std":
+        for b in elsa.banks.values():
+            b.chan_var, b.chan_fresh = torch.ones(b.dim, device=device), True
     probes = {"train": full_batch(data.train, device)[0], "val": full_batch(data.validation, device)[0]}
     geo_gen = torch.Generator(device=device).manual_seed(1234)
     pca = None
@@ -350,6 +374,9 @@ def main() -> None:
             opt.step()
         if elsa is not None:
             elsa.step()
+            if frozen is not None:
+                for n, b in elsa.banks.items():
+                    b.centroids.copy_(frozen[n])
         for opt, peak in zip(optimizers, peak_lrs):
             T.set_learning_rate(opt, peak * warmup(step))
         if step % a.eval_every == 0 or step >= a.max_steps:
