@@ -210,6 +210,17 @@ class Code(nn.Module):
         if mode in ("inject", "both"):
             self.inject = linear(d + 1, d, zero=True)
         self.pull = self.tile_loss = None
+        self.hits = self.entropy = None  # evaluation readouts, accumulated while `hits` is a tensor
+
+    @torch.no_grad()
+    def revive(self) -> None:
+        """Reset tiles no row has had as its nearest for 200 steps to rows of the last batch (after the step: the
+        tiles are in the backward graph until then)."""
+        dead = (self.idle > 200).nonzero().squeeze(1)
+        if len(dead):
+            rows = self.rows[torch.randint(len(self.rows), (len(dead),), device=self.rows.device)]
+            self.tiles[dead] = rows.to(self.tiles.dtype)
+            self.idle[dead] = 0
 
     def forward(self, x: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
         r = rms(x).float()
@@ -221,15 +232,15 @@ class Code(nn.Module):
         # codebook: tiles move toward the rows they code, rows feel nothing from this term
         self.tile_loss = (w.detach() * (flat.detach()[:, None] - self.tiles[idx].float()).square().mean(-1)).sum(1).mean()
         self.pull = (flat - recon.detach()).square().mean() if self.mode in ("pull", "both") else None
+        if not self.training and self.hits is not None:
+            self.hits += torch.bincount(idx[:, 0], minlength=len(self.hits))
+            self.entropy.append(-(w * w.clamp_min(1e-12).log()).sum(1).mean())
         if self.training:
             with torch.no_grad():
                 used = torch.zeros_like(self.idle, dtype=torch.bool)
                 used[idx[:, 0]] = True
                 self.idle = torch.where(used, 0, self.idle + 1)
-                dead = (self.idle > 200).nonzero().squeeze(1)
-                if len(dead):
-                    self.tiles[dead] = flat[torch.randint(len(flat), (len(dead),), device=flat.device)].to(self.tiles.dtype)
-                    self.idle[dead] = 0
+                self.rows = flat.detach()
         if self.mode not in ("inject", "both"):
             return x
         u = recon.view_as(r)
@@ -347,11 +358,19 @@ def evaluate(model, proc, val, a, std) -> dict:
         loss = (torch.stack(losses).sum() / n_pred).item()
         return loss, sites_all, (torch.stack(proj_err).mean().item() if proj_err else None)
 
+    if model.code is not None:
+        model.code.hits, model.code.entropy = torch.zeros(len(model.code.tiles), device=tokens.device), []
     loss, sites_all, proj_mse = run("own", a.rad_noise, keep=True)
     row = {"loss": loss, "bayes": bayes, "gap": loss - bayes, "r2": [belief_r2(z, target) for z in sites_all],
            "r2_forecast": [belief_r2(z, forecast) for z in sites_all]}
     if proj_mse is not None:
         row["proj_mse"] = proj_mse
+    if model.code is not None:  # tiles that are some row's nearest; entropy (nats) of the k-sparse code weights
+        share = model.code.hits / model.code.hits.sum()
+        row["live_tiles"] = int((model.code.hits > 0).sum())
+        row["tile_perplexity"] = float(torch.exp(-(share * share.clamp_min(1e-12).log()).sum()))
+        row["code_entropy"] = float(torch.stack(model.code.entropy).mean())
+        model.code.hits = model.code.entropy = None
     if a.align == "rad" or a.code in ("inject", "both"):
         row["loss_blind"] = run("own", 1.0, keep=False)[0]
     if a.align == "rad":
@@ -430,7 +449,8 @@ def main() -> None:
         if step % a.eval_every == 0 or step == a.steps:
             row = {"step": step, "time": time.time() - t0, **evaluate(model, proc, val, a, std)}
             log.append(row)
-            extra = "".join(f" {k} {row[k]:.4f}" for k in ("proj_mse", "loss_blind", "loss_teacher") if k in row)
+            extra = "".join(f" {k} {row[k]:.4f}" for k in ("proj_mse", "loss_blind", "loss_teacher", "tile_perplexity",
+                                                             "code_entropy") if k in row)
             print(f"{step:6d} loss {row['loss']:.4f} gap {row['gap']:.4f} r2 "
                   + " ".join(f"{r:.3f}" for r in row["r2"]) + " fc " + " ".join(f"{r:.3f}" for r in row["r2_forecast"])
                   + extra, flush=True)
@@ -457,6 +477,8 @@ def main() -> None:
                 g["lr"] = peak * f
             opt.step()
             opt.zero_grad(set_to_none=True)
+        if model.code is not None:
+            model.code.revive()
     (a.out / f"{name}.json").write_text(json.dumps({"args": {k: str(v) for k, v in vars(a).items()}, "log": log}))
 
 
