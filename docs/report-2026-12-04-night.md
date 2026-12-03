@@ -96,9 +96,25 @@ get that far.
 
 ## Running and queued
 
-**`bg5-self` (running).** An SRA-style target, the EMA model's deeper block (2→4 and 2→3, plus the same-layer
-control 2→2), and rigid Stiefel heads on SRA and on the oracle. Prediction: 2→4 lands between the baseline and
-the oracle, and 2→2 does nothing.
+**A teacher-free target from deeper in the model works** (SRA style, one seed; seeds running). Block 2's projector
+regresses the EMA copy's block 3 or block 4 on the same tokens:
+
+| arm | gap @1000 | gap @3000 | block-2 belief R² (final) |
+|---|---|---|---|
+| baseline (2 seeds) | .025 / .027 | .0083 / .0074 | .59 / .54 |
+| SRA 2→2 (same-layer control) | .024 | .0079 | .55 |
+| **SRA 2→3** | **.021** | **.0070** | **.81** |
+| **SRA 2→4** | **.022** | **.0074** | **.82** |
+| oracle (true beliefs) | .019 | .0064 | .86 |
+
+- Teacher-free, it closes about half the distance to the oracle at step 1000, and block 2 holds the beliefs
+  almost as well as with the oracle. The same-layer control does nothing, as SRA's paper reports. The
+  self-code lesson holds: the target has to carry information the site lacks, and two more blocks of context
+  do.
+- Rigid (Stiefel) heads: on the oracle they put more geometry at block 2 and form block 3's sooner (step 200
+  against 300) at equal loss. On SRA they slow early training. Prediction half right.
+- **Running (`bg7-sra`):** seeds 2 and 3 for 2→3 and 2→4 and a third baseline seed; λ 2, block 1→3, EMA decay
+  .999.
 
 **`bg6-mtp` (queued), the teacher-free future.** A predictive state is by definition a sufficient statistic of the
 future. So block 2 gets a head that predicts the next H tokens (multi-token prediction moved to mid depth), with

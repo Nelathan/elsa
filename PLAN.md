@@ -32,8 +32,9 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
 
 - **`bg3-code` / `bg4-tracked` (done):** self-codes neutral (inject) to harmful (pull flattens the geometry);
   all-tracked UsuiTrack is 2× slower at d 256, so full rank stays the baseline.
-- **`bg5-self` (running):** SRA deeper-EMA targets, rigid heads. **`bg6-mtp` (queued):** teacher-free mid-depth
-  multi-token prediction. Predictions in the topic file.
+- **`bg5-self` (done): SRA from a deeper EMA block helps, teacher-free** (one seed: block-2 belief R² .59 → .81,
+  gap @1000 .025 → .021, about half the oracle's margin; the same-layer control does nothing). **`bg7-sra`
+  (running):** seeds 2–3 and variants. **`bg6-mtp` (running):** mid-depth multi-token prediction.
 - **Lab commits:** experiment code is committed on `lab` as it stabilizes; `main` stays clean and is Daniel's.
 - **`sf5-screen` / `jobs-ext`:** the last sparse-feature runs; their numbers go into the blog's toy section.
 
@@ -41,7 +42,7 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
 
 | topic | gist |
 |---|---|
-| [Belief geometry](docs/topics/belief-geometry.md) | **Active.** Next-token toy with exact belief geometry and Bayes loss (mixture of sticky HMMs). REPA to the true beliefs forms the geometry 2.3× sooner and cuts the loss gap 15–20 %; RAD-style injection adds nothing over it here. Self-codes from the site's own state add no information: pull flattens the geometry, inject is neutral. Next: information from deeper (SRA) and from the future (mid-depth multi-token prediction). |
+| [Belief geometry](docs/topics/belief-geometry.md) | **Active.** Next-token toy with exact belief geometry and Bayes loss (mixture of sticky HMMs). REPA to the true beliefs forms the geometry 2.3× sooner and cuts the loss gap 15–20 %; RAD-style injection adds nothing over it here. Self-codes from the site's own state add no information: pull flattens the geometry, inject is neutral. SRA from a deeper EMA block is the first teacher-free force that helps (one seed, seeds running); mid-depth multi-token prediction running. |
 | [nanodit meta channels](docs/topics/nanodit-meta.md) | Side reading, weights only. Over one pass the meta reads and writes concentrate (PR 390 → 165 of 640), early blocks read the raw patch, and reads match earlier writes only at chance: a broadcast medium, not a bus. Possibly UsuiTrack's frame imprint; activations need the image drive. |
 | [Sparse-feature toy](docs/topics/sparse-features.md) | Label-starved regression through a random dictionary. k-sparse beats 1-sparse pulls on known features (.459 against .556); REPA to a self-learned dictionary with an unlabelled pool .443. A statement about shape, measured on AdamW, not about speed. |
 | [mod 97 microscope](docs/topics/mod97.md) | Closed. Under AdamW, ELSA groks ~3× faster and frozen random centroids do the same (dynamics, not archetypes). Under UsuiTrack ELSA is neutral and collapses block 1's MLP (signal count 63–79 → 4–9), whatever the row space. |

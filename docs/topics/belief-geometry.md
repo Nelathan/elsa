@@ -226,7 +226,7 @@ self-code arms' margins larger than in `bg3`.
   to "contain the structure, do not become it" than either the MLP head or ELSA's direct pull. The polar
   retraction is the same operation UsuiTrack uses for its steps.
 
-## Self-targets and rigid heads: `bg5-self` (running)
+## Self-targets and rigid heads: `bg5-self` (done; seeds in `bg7-sra`)
 
 Seed 1, M 32, full-rank UsuiTrack, block 2, λ .5: SRA 2→4 (MLP head), 2→4 (Stiefel), 2→3, 2→2 (SRA's same-layer
 control); REPA oracle with a Stiefel head.
@@ -239,6 +239,32 @@ control); REPA oracle with a Stiefel head.
   own scale, in a subspace). The loss gain is at least the MLP head's.
 - Stiefel SRA 2→4: a stronger constraint. It helps if block 4's geometry is a rotation of what block 2 can
   already hold, and hurts if block 4 is a forecast-folded version of it.
+
+**Result (seed 1; baseline seeds 1 / 2 from `bg2`):**
+
+| arm | gap @200 | @500 | @1000 | @3000 | block-2 R² .8 at | block-3 R² .8 at | belief R² final | forecast R² final |
+|---|---|---|---|---|---|---|---|---|
+| base (s1 / s2) | .064 / .067 | .037 / .033 | .025 / .027 | .0083 / .0074 | – | 700 | .27 .59 .84 .71 | .64 .73 .88 .91 |
+| SRA 2→2 (control) | .068 | .035 | .024 | .0079 | – | 1000 | .17 .55 .83 .70 | .61 .72 .86 .90 |
+| **SRA 2→3** | .067 | .033 | **.021** | **.0070** | 1900 | 600 | .43 .81 .89 .72 | .68 .84 .91 .91 |
+| **SRA 2→4** | .066 | .032 | **.022** | **.0074** | 1900 | 500 | .43 .82 .90 .73 | .68 .86 .92 .92 |
+| SRA 2→4, Stiefel head | .079 | .037 | .024 | .0078 | – | 600 | .52 .73 .90 .75 | .70 .90 .94 .93 |
+| REPA oracle, MLP head (`bg2`) | .054 | .030 | .019 | .0064 | 300 | 300 | .46 .86 .92 .74 | .68 .89 .95 .93 |
+| REPA oracle, Stiefel head | .050 | .031 | .019 | .0064 | 300 | 200 | .54 .89 .91 .69 | .70 .91 .95 .92 |
+
+- **The first teacher-free force that helps (one seed, so a claim to confirm).** SRA from a deeper EMA block lifts
+  block-2 belief R² from .59 to .81–.82 and closes about half of the oracle's gap margin at step 1000 (.021–.022
+  against .025–.027 and the oracle's .019). At 3000 it sits at .0070–.0074, inside the baseline's seed spread
+  (.0074–.0083). The same-layer control 2→2 does nothing, exactly as SRA's table says. Predictions held.
+- **Why it can work where self-codes could not (hypothesis):** the deeper EMA block holds information block 2
+  lacks (two more blocks of attention over the context), so the target carries information, as the bg3 lesson
+  demanded. The early gap (@200) is not helped: the target is only as good as the EMA's deep layer, which has to
+  form first. SRA bootstraps; the oracle does not need to.
+- **Rigid heads (measured):** on the oracle, the Stiefel head forms the block-3 geometry sooner (step 200
+  against 300) and puts more of it at block 2 (.54 against .46) at the same loss. On SRA it holds more belief
+  linearly at block 2 early but trains slower (gap @200 .079): a rigid map to a 256-d target that is itself
+  moving is a hard constraint. The prediction held for the oracle and failed for SRA.
+- **Seeds 2 and 3 and variants (λ 2, block 1→3, EMA decay .999) are running in `bg7-sra`.**
 
 ## Teacher-free future: `bg6-mtp` (queued after `bg3` and `bg5`)
 
