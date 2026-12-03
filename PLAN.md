@@ -27,8 +27,8 @@ the same data? That is REPA's effect without REPA's teacher, for a DiT or a lang
 
 ## Now
 
-- **`bg2-oracle` (running):** REPA and RAD aligned to the true beliefs, the positive controls of the belief toy.
-  Predictions are written in the topic file.
+- **`bg3-code` (running):** teacher-free self-code arms (pull toward the k-sparse reconstruction, inject it
+  back as RAD does, both), forecast R², and the harder M 128 mixture. Predictions in the topic file.
 - **Lab commits:** experiment code is committed on `lab` as it stabilizes; `main` stays clean and is Daniel's.
 - **`sf5-screen` / `jobs-ext`:** the last sparse-feature runs; their numbers go into the blog's toy section.
 
@@ -36,7 +36,7 @@ the same data? That is REPA's effect without REPA's teacher, for a DiT or a lang
 
 | topic | gist |
 |---|---|
-| [Belief geometry](docs/topics/belief-geometry.md) | **Active.** Next-token toy whose belief geometry and Bayes loss are known exactly (mixture of 32 sticky HMMs). Baseline tuned (UsuiTrack 1e-2 / AdamW 1e-3: block-3 belief R² .8 at step 700). RAD read: injecting the representation back into the stream is the biggest lever past REPA. Oracle controls running. |
+| [Belief geometry](docs/topics/belief-geometry.md) | **Active.** Next-token toy with exact belief geometry and Bayes loss (mixture of sticky HMMs). REPA to the true beliefs forms the geometry 2.3× sooner and cuts the loss gap 15–20 %; RAD-style injection adds nothing over it here. Simplex post read verbatim: k-sparse tiles follow a manifold, 1-sparse quantizes it. Self-code arms running. |
 | [Sparse-feature toy](docs/topics/sparse-features.md) | Label-starved regression through a random dictionary. k-sparse beats 1-sparse pulls on known features (.459 against .556); REPA to a self-learned dictionary with an unlabelled pool .443. A statement about shape, measured on AdamW, not about speed. |
 | [mod 97 microscope](docs/topics/mod97.md) | Closed. Under AdamW, ELSA groks ~3× faster and frozen random centroids do the same (dynamics, not archetypes). Under UsuiTrack ELSA is neutral and collapses block 1's MLP (signal count 63–79 → 4–9), whatever the row space. |
 | [Blog post and audit](docs/topics/blog.md) | `docs/blog/2026-12-03-structure-from-scratch.md`, rewritten after Daniel's review; the list of claims checked against the logs. |
@@ -45,8 +45,7 @@ the same data? That is REPA's effect without REPA's teacher, for a DiT or a lang
 
 ## Next
 
-1. Read `bg2-oracle`. If an oracle speeds up the gap and the geometry, the toy can judge teacher-free terms; if
-   not, make the toy representation-limited first (M 128, superposition).
+1. Read `bg3-code`: does any self-code arm approach the REPA oracle? Does M 128 widen the oracle's margin?
 2. Teacher-free arms at the residual, through a projector, each as REPA-style alignment and as RAD-style
    injection: SRA-style deeper EMA target; the model's own k-sparse code (ELSA's bank, read at the residual);
    with and without row dispersion (Dispersive Loss). Writer-input ELSA as the comparison site.

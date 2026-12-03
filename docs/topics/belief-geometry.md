@@ -82,7 +82,7 @@ Metrics: gap to the Bayes loss; belief R² per site (embedding, blocks 1–4); s
   - Cost: precision up, recall down (diversity), stated by the authors.
 - **License:** the code is CC BY-NC-SA 4.0. Implement from the paper, do not copy it.
 
-## Positive controls: `bg2-oracle` (running, launched 2026-12-03 late)
+## Positive controls: `bg2-oracle` (complete)
 
 Chosen baseline, seeds 1 / 2, 3000 steps; REPA and RAD aligned to the *true* beliefs after block 1 or 2, λ .5.
 RAD in an LM: no diffusion time, so each sequence draws a noise level s ~ U(0, 1), u = (1 − s) b + s ε, and the
@@ -99,3 +99,54 @@ model is told s; evaluation injects the model's own projection at s = .3 and als
 - If neither moves the gap, this toy's bottleneck is not representation discovery and it cannot judge
   teacher-free terms. Then: scale M (128, belief dimension past d, superposition) or shorten the context
   identification window until it is.
+
+**Result** (gap to Bayes; seeds 1 / 2):
+
+| arm | gap @200 | @1000 | @3000 | block-3 belief R² .8 at | notes |
+|---|---|---|---|---|---|
+| baseline | .064 / .067 | .025 / .027 | .0083 / .0074 | 700 / 700 | |
+| REPA oracle, block 2 | .054 / .052 | .019 / .022 | .0063 / .0066 | 300 / 300 | |
+| REPA oracle, block 1 | .060 / .059 | .023 / .024 | .0077 / .0079 | 300 / 400 | |
+| RAD oracle, block 2 | .061 / .056 | .022 / .025 | .0074 / .0074 | 300 / 300 | teacher control .0045, blind .010 |
+| RAD oracle, block 1 | .075 / .073 | .027 / .028 | .0111 / .0114 | 300 / 300 | teacher .0046, blind .015 |
+
+- **The toy sees a good target:** REPA oracle at block 2 forms the geometry 2.3× sooner and cuts the gap 15–20 %
+  throughout. The loss effect is modest: this mixture is only partly representation-limited.
+- **My RAD prediction was wrong.** Readers fed the true beliefs reach .0045 above Bayes, but with the model's own
+  projection RAD is no better than REPA, and at block 1 worse than the baseline. My LM translation (per-sequence
+  s, told to the model) may be the weak part; RAD's own on-policy ablation also loses most of the gain.
+
+## Reading: what the simplex post's spirals and centroids are (verbatim checks in `sources/simplex-character-counts/page.txt`)
+
+- **Centroids are the analysts' tool,** not the model's: the mean residual over tokens with the same character
+  count (supervised binning). The count × width centroids lie on "a sheet" at layer 8, "a cone-like shell" at
+  layer 11, and "a single curve ordered by characters remaining" from layer 15.
+- **Raw activations hide it:** "on synthetic prose, raw activations are loosely ordered by character count. On
+  The Pile, they are largely mixed, even in this subspace." The manifold is a conditional mean under everything
+  else a token carries.
+- **SAE latents tile it,** decoder directions pointing at parts of the helix. L0 10: one contiguous range per
+  latent, but "the reconstructed centroids sit at the decoder bias instead of following the helix" for counts
+  20–40. L0 60: good reconstruction with clean tuning curves. L0 118: bimodal tuning where "the helix doubles
+  back on itself". A 1-sparse code quantizes a curve; a code of moderate k interpolates along it.
+- **Coordinate → forecast embedding:** early layers place predictive states by their coordinates, later layers
+  by what they predict ("the sheet folds up on itself"; states with equal forecast collapse). Toy transformer
+  (4 layers, d 8) and Gemma agree qualitatively.
+- **For us:** the last block's belief-R² drop under UsuiTrack may be this fold (hypothesis; `r2_forecast` tests
+  it). A pull toward a row's k-sparse reconstruction removes scatter off the tiled manifold and keeps the
+  position along it, the unsupervised analogue of a conditional mean. UsuiTrack in this toy is never tracked: every
+  block matrix steps in its full space (tracking needs the shorter side above 4× the rank, d > 1024 at
+  `rank_fraction` 1).
+
+## Self-code screen: `bg3-code` (running)
+
+Seed 1, block 2, 128 tiles, τ .1: pull k ∈ {1, 8, 128} × λ ∈ {.1, 1}; inject k ∈ {1, 8, 128}; both (k 8, λ .1 /
+1); baseline and REPA oracle re-run with `r2_forecast`; M 128 baseline and REPA oracle (beliefs of dimension 384
+above d 256, superposition).
+
+**Expected, written before the runs:**
+- pull k = 1 behaves like ELSA: geometry flattens (block-2 R² below baseline), gap no better.
+- pull k = 8 or soft at λ .1: geometry at block 2 at least baseline, gap at most a small gain; the oracle's .019
+  @1000 is out of reach without information.
+- inject: the loop either finds a useful code (gap @1000 below .025, and `loss_blind` clearly above `loss`, so the
+  readers use it) or collapses to few live tiles. I give it the best chance of the three, at k = 8.
+- M 128: the oracle's margin over the baseline widens; if so, it becomes the test bed.
