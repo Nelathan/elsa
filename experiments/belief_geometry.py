@@ -23,6 +23,9 @@ baseline?
   before teacher-free terms are judged in it). Both read the residual after block `--align-layer` through an MLP
   projector and regress the standardized beliefs.
   - `repa`: the projector loss only (REPA, Yu et al. 2024).
+  - `sra`: teacher-free (SRA, Jiang et al. 2025): the projector regresses, by REPA's cosine, the RMS-normalized
+    residual of an EMA copy of the model after the deeper block `--sra-target`, on the same tokens. SRA's table:
+    a deeper EMA target helps, the same layer hurts; `--sra-target` = `--align-layer` is that control.
   - `rad`: RAD (Representation-Augmented Diffusions, 2611.38485) carried to next-token prediction. Each training
     sequence draws a noise level s ~ U(0, 1); the control u = (1 - s) b + s ε, built from the *true* beliefs b
     (reference policy), is added to the residual after the projector through a zero-initialized linear map that
@@ -53,6 +56,7 @@ baseline?
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import time
@@ -259,7 +263,7 @@ class Transformer(nn.Module):
         self.align, self.align_layer = align, align_layer
         if align != "none":  # REPA's projector shape: two hidden layers, SiLU
             self.projector = nn.Sequential(nn.Linear(d, 2 * d), nn.SiLU(), nn.Linear(2 * d, 2 * d), nn.SiLU(),
-                                           nn.Linear(2 * d, states))
+                                           nn.Linear(2 * d, d if align == "sra" else states))
         if align == "rad":
             self.inject = linear(states + 1, d, zero=True)
         self.code, self.code_layer = code, code_layer
@@ -350,7 +354,7 @@ def evaluate(model, proc, val, a, std) -> dict:
             code_noise = torch.full((len(tok),), noise, device=tok.device)
             logits, sites, proj = model(tok[:, :-1], keep=keep, control=control, code_noise=code_noise)
             losses.append(F.cross_entropy(logits.flatten(0, 1), tok[:, 1:].flatten(), reduction="sum"))
-            if proj is not None:
+            if proj is not None and a.align != "sra":
                 proj_err.append((proj.float() - std(bel)).square().mean())
             if keep:
                 flat = [z.flatten(0, 1).float() for z in sites]
@@ -408,7 +412,9 @@ def main() -> None:
     p.add_argument("--cooldown", type=float, default=0.2)
     p.add_argument("--eval-every", type=int, default=100)
     p.add_argument("--val-seqs", type=int, default=512)
-    p.add_argument("--align", choices=["none", "repa", "rad"], default="none")
+    p.add_argument("--align", choices=["none", "repa", "rad", "sra"], default="none")
+    p.add_argument("--sra-target", type=int, default=4, help="EMA teacher's block whose output is the target")
+    p.add_argument("--sra-decay", type=float, default=0.995)
     p.add_argument("--align-layer", type=int, default=2, help="the projector reads the residual after this block")
     p.add_argument("--align-lam", type=float, default=0.5)
     p.add_argument("--rad-noise", type=float, default=0.3, help="control noise at evaluation (RAD's beta_inf role)")
@@ -431,6 +437,9 @@ def main() -> None:
     model = Transformer(proc.vocab, a.d, a.layers, a.heads, a.length, a.align, a.align_layer,
                         proc.states, code, a.code_layer).to(device)
     opts, peaks = build_optimizers(model, a, device)
+    ema = None
+    if a.align == "sra":
+        ema = copy.deepcopy(model).requires_grad_(False).eval()
     # beliefs standardized per channel with fixed validation statistics (no statistics over the sequence: causal)
     flat = val[1].flatten(0, 1)
     mean, scale = flat.mean(0), flat.std(0).clamp_min(1e-3)
@@ -441,7 +450,8 @@ def main() -> None:
     name = "-".join([f"seed{a.seed:02d}", a.process] + (
         [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
         [f"rf{a.rank_fraction:g}"] if a.opt == "usuitrack" and a.rank_fraction != 1.0 else []) + (
-        [f"{a.align}{a.align_layer}-lam{a.align_lam:g}"] if a.align != "none" else []) + (
+        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + f"-lam{a.align_lam:g}"]
+        if a.align != "none" else []) + (
         [f"code{a.code}{a.code_layer}-k{a.code_k}of{a.code_tiles}-lam{a.code_lam:g}"] if a.code != "none" else []))
     a.out.mkdir(parents=True, exist_ok=True)
     log, t0 = [], time.time()
@@ -463,6 +473,10 @@ def main() -> None:
         loss = F.cross_entropy(logits.flatten(0, 1), tokens[:, 1:].flatten())
         if a.align == "repa":
             loss = loss + a.align_lam * (proj.float() - target).square().mean()
+        elif a.align == "sra":
+            with torch.no_grad():
+                teacher = rms(ema(tokens[:, :-1], keep=True)[1][a.sra_target]).float()
+            loss = loss + a.align_lam * (1 - F.cosine_similarity(proj.float(), teacher, dim=-1)).mean()
         elif a.align == "rad":
             w = (1 - s).square() / ((1 - s).square() + s.square())
             loss = loss + a.align_lam * (w[:, None, None] * (proj.float() - target).square()).mean()
@@ -479,6 +493,10 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
         if model.code is not None:
             model.code.revive()
+        if ema is not None:
+            with torch.no_grad():
+                for pe, pm in zip(ema.parameters(), model.parameters()):
+                    pe.lerp_(pm, 1 - a.sra_decay)
     (a.out / f"{name}.json").write_text(json.dumps({"args": {k: str(v) for k, v in vars(a).items()}, "log": log}))
 
 
