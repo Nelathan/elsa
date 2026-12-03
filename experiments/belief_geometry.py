@@ -15,8 +15,10 @@ baseline?
   is the Bayes-optimal predictor, so the loss has a known floor.
 - **Model.** The block follows modded-nanogpt's tuned block: pre-RMSNorm without gain, causal attention with
   RoPE and QK-norm, ReLU² MLP, zero-initialized output projections, final RMSNorm, untied zero-initialized head.
-- **Optimizer.** UsuiTrack on the blocks' matrices (full rank, fixed rule, norm ceiling sqrt(fan_out), as
-  nanodit and the mod 97 harness use it), AdamW on embeddings and head. `--opt adamw` puts everything on AdamW.
+- **Optimizer.** UsuiTrack on the blocks' matrices (fixed rule, norm ceiling sqrt(fan_out), as nanodit and the
+  mod 97 harness use it), AdamW on embeddings and head. `--rank-fraction` 1 (default) steps every matrix in its
+  full space; a matrix is tracked only when its wanted rank (at least 32) is below a quarter of its shorter side,
+  so at d 256 `.1` tracks qkv and attn_out at 32 and `.05` tracks every block matrix at 32. `--opt adamw` puts everything on AdamW.
 - **Alignment to the true beliefs** (positive controls: the toy must show a speedup from a known-good target
   before teacher-free terms are judged in it). Both read the residual after block `--align-layer` through an MLP
   projector and regress the standardized beliefs.
@@ -291,7 +293,7 @@ def build_optimizers(model: Transformer, a, device):
     for p in matrices:
         by_fan_out.setdefault(p.shape[0], []).append(p)
     groups = [{"params": ps, "step_rule": "fixed", "norm_bounds": (None, math.sqrt(f))} for f, ps in by_fan_out.items()]
-    return [UsuiTrack(groups, lr=a.usui_lr, beta=0.9, rank_fraction=1.0), adamw], [a.usui_lr, a.lr]
+    return [UsuiTrack(groups, lr=a.usui_lr, beta=0.9, rank_fraction=a.rank_fraction), adamw], [a.usui_lr, a.lr]
 
 
 def lr_factor(step: int, a) -> float:
@@ -378,6 +380,8 @@ def main() -> None:
     p.add_argument("--heads", type=int, default=4)
     p.add_argument("--opt", choices=["usuitrack", "adamw"], default="usuitrack")
     p.add_argument("--usui-lr", type=float, default=1e-2)
+    p.add_argument("--rank-fraction", type=float, default=1.0,
+                   help="UsuiTrack tracked rank; at d 256 every matrix steps in full space above ~.1 (frame.rank)")
     p.add_argument("--lr", type=float, default=3e-3, help="AdamW lr (embeddings and head, or everything)")
     p.add_argument("--batch", type=int, default=256)
     p.add_argument("--steps", type=int, default=5000)
@@ -417,6 +421,7 @@ def main() -> None:
 
     name = "-".join([f"seed{a.seed:02d}", a.process] + (
         [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
+        [f"rf{a.rank_fraction:g}"] if a.opt == "usuitrack" and a.rank_fraction != 1.0 else []) + (
         [f"{a.align}{a.align_layer}-lam{a.align_lam:g}"] if a.align != "none" else []) + (
         [f"code{a.code}{a.code_layer}-k{a.code_k}of{a.code_tiles}-lam{a.code_lam:g}"] if a.code != "none" else []))
     a.out.mkdir(parents=True, exist_ok=True)
