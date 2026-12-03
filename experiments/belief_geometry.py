@@ -33,6 +33,9 @@ baseline?
     by (1 - s)² / ((1 - s)² + s²), RAD's SNR weight. At evaluation the control is built from the model's own
     projection at noise `--rad-noise`, so no ground truth enters the logged loss or geometry. There is no
     diffusion time in an LM; s plays the role of RAD's t-dependent policy noise and is told to the model.
+- **Projector** (`--proj`): `mlp` is REPA's head, free to warp the residual onto the target. `stiefel` is a
+  row-orthonormal map times a learned scale (OrthoSphere, Clifford 2026: rotate, do not warp): the residual must
+  then hold the target's geometry isometrically in a subspace, neighbourhoods included, and stays free outside it.
 - **Self-code** (teacher-free, `--code`): K learned tiles in the RMS-normalized residual after block
   `--code-layer`. Each row's code is a softmax over its k nearest tiles; its reconstruction c is their weighted mix
   (k = 1: the nearest tile; k = K: soft over all). The tiles learn as a k-means codebook (gradient only to the
@@ -203,6 +206,18 @@ class Block(nn.Module):
         return x + self.mlp_out(F.relu(self.mlp_in(rms(x))).square())
 
 
+class Stiefel(nn.Module):
+    """`scale · Q x` with Q row-orthonormal (`fan_out <= fan_in`) or column-orthonormal: a similarity onto a subspace."""
+
+    def __init__(self, fan_in: int, fan_out: int):
+        super().__init__()
+        self.map = nn.utils.parametrizations.orthogonal(nn.Linear(fan_in, fan_out, bias=False))
+        self.scale = nn.Parameter(torch.ones(()))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.scale * self.map(x)
+
+
 class Code(nn.Module):
     """k-sparse soft code of RMS-normalized rows over `tiles` learned tiles (module docstring, "Self-code")."""
 
@@ -255,15 +270,19 @@ class Code(nn.Module):
 
 class Transformer(nn.Module):
     def __init__(self, vocab: int, d: int, layers: int, heads: int, length: int, align: str = "none",
-                 align_layer: int = 0, states: int = 0, code: Code | None = None, code_layer: int = 0):
+                 align_layer: int = 0, states: int = 0, code: Code | None = None, code_layer: int = 0,
+                 proj: str = "mlp"):
         super().__init__()
         self.embed = nn.Embedding(vocab, d)
         self.blocks = nn.ModuleList(Block(d, heads, length) for _ in range(layers))
         self.head = linear(d, vocab, zero=True)
         self.align, self.align_layer = align, align_layer
-        if align != "none":  # REPA's projector shape: two hidden layers, SiLU
+        out = d if align == "sra" else states
+        if align != "none" and proj == "mlp":  # REPA's projector shape: two hidden layers, SiLU
             self.projector = nn.Sequential(nn.Linear(d, 2 * d), nn.SiLU(), nn.Linear(2 * d, 2 * d), nn.SiLU(),
-                                           nn.Linear(2 * d, d if align == "sra" else states))
+                                           nn.Linear(2 * d, out))
+        elif align != "none":
+            self.projector = Stiefel(d, out)
         if align == "rad":
             self.inject = linear(states + 1, d, zero=True)
         self.code, self.code_layer = code, code_layer
@@ -413,6 +432,7 @@ def main() -> None:
     p.add_argument("--eval-every", type=int, default=100)
     p.add_argument("--val-seqs", type=int, default=512)
     p.add_argument("--align", choices=["none", "repa", "rad", "sra"], default="none")
+    p.add_argument("--proj", choices=["mlp", "stiefel"], default="mlp")
     p.add_argument("--sra-target", type=int, default=4, help="EMA teacher's block whose output is the target")
     p.add_argument("--sra-decay", type=float, default=0.995)
     p.add_argument("--align-layer", type=int, default=2, help="the projector reads the residual after this block")
@@ -435,7 +455,7 @@ def main() -> None:
     data_gen = torch.Generator(device=device).manual_seed(a.seed)
     code = Code(a.d, a.code_tiles, a.code_k, a.code_tau, a.code) if a.code != "none" else None
     model = Transformer(proc.vocab, a.d, a.layers, a.heads, a.length, a.align, a.align_layer,
-                        proc.states, code, a.code_layer).to(device)
+                        proc.states, code, a.code_layer, a.proj).to(device)
     opts, peaks = build_optimizers(model, a, device)
     ema = None
     if a.align == "sra":
@@ -450,7 +470,7 @@ def main() -> None:
     name = "-".join([f"seed{a.seed:02d}", a.process] + (
         [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
         [f"rf{a.rank_fraction:g}"] if a.opt == "usuitrack" and a.rank_fraction != 1.0 else []) + (
-        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + f"-lam{a.align_lam:g}"]
+        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + ("-stiefel" if a.proj == "stiefel" else "") + f"-lam{a.align_lam:g}"]
         if a.align != "none" else []) + (
         [f"code{a.code}{a.code_layer}-k{a.code_k}of{a.code_tiles}-lam{a.code_lam:g}"] if a.code != "none" else []))
     a.out.mkdir(parents=True, exist_ok=True)
