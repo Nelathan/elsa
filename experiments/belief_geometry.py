@@ -1,0 +1,375 @@
+"""Next-token prediction on hidden-state processes whose belief geometry is known exactly.
+
+    python experiments/belief_geometry.py --process mess3 --out DIR [options]
+    python experiments/belief_geometry.py --process mixture --components 32 --out DIR [options]
+
+The question (PLAN.md, "Direction 2026-12-03 evening"): which term, at which site, makes a transformer find the
+geometry real language models build (predictive-state manifolds in the residual stream) faster, on the strongest
+baseline?
+
+- **Processes.** A process is a token-labelled HMM `T[a, i, j] = P(token a, next state j | state i)`.
+  - `mess3`: Shai et al. 2024 (x = .05, α = .85); its belief states form a fractal in the 2-simplex.
+  - `mixture`: M random sticky HMMs over a shared vocabulary, one drawn per sequence. Beliefs are joint over
+    (component, state): M simplices weighted by the posterior over components, a galaxy of solar systems.
+- **Ground truth.** The belief after each token comes from exact forward filtering. Its predictive distribution
+  is the Bayes-optimal predictor, so the loss has a known floor.
+- **Model.** The block follows modded-nanogpt's tuned block: pre-RMSNorm without gain, causal attention with
+  RoPE and QK-norm, ReLU² MLP, zero-initialized output projections, final RMSNorm, untied zero-initialized head.
+- **Optimizer.** UsuiTrack on the blocks' matrices (full rank, fixed rule, norm ceiling sqrt(fan_out), as
+  nanodit and the mod 97 harness use it), AdamW on embeddings and head. `--opt adamw` puts everything on AdamW.
+- **Alignment to the true beliefs** (positive controls: the toy must show a speedup from a known-good target
+  before teacher-free terms are judged in it). Both read the residual after block `--align-layer` through an MLP
+  projector and regress the standardized beliefs.
+  - `repa`: the projector loss only (REPA, Yu et al. 2024).
+  - `rad`: RAD (Representation-Augmented Diffusions, 2611.38485) carried to next-token prediction. Each training
+    sequence draws a noise level s ~ U(0, 1); the control u = (1 - s) b + s ε, built from the *true* beliefs b
+    (reference policy), is added to the residual after the projector through a zero-initialized linear map that
+    also reads s. Later blocks are trained to read the representation from step 0. The projector loss is weighted
+    by (1 - s)² / ((1 - s)² + s²), RAD's SNR weight. At evaluation the control is built from the model's own
+    projection at noise `--rad-noise`, so no ground truth enters the logged loss or geometry. There is no
+    diffusion time in an LM; s plays the role of RAD's t-dependent policy noise and is told to the model.
+- **Logged every `--eval-every` steps:**
+  - validation loss and its gap to the Bayes loss;
+  - per residual site (embedding, each block output), the R² of an affine ridge from activations to the true
+    beliefs, fitted on half the validation tokens and scored on the other half.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+# ---------------------------------------------------------------- processes
+
+
+def mess3(x: float = 0.05, alpha: float = 0.85) -> torch.Tensor:
+    """`T[a, i, j]`: move to j (stay 1 - 2x, else x each), then emit token a with prob alpha if a == j."""
+    move = torch.full((3, 3), x).fill_diagonal_(1 - 2 * x)
+    emit = torch.full((3, 3), (1 - alpha) / 2).fill_diagonal_(alpha)  # emit[j, a]
+    return move[None] * emit.T[:, None, :]
+
+
+def random_hmm(states: int, vocab: int, stay: float, concentration: float, gen: torch.Generator) -> torch.Tensor:
+    """Sticky transitions, sparse Dirichlet emissions per destination state."""
+    off = torch.rand(states, states, generator=gen)
+    off.fill_diagonal_(0)
+    move = (1 - stay) * off / off.sum(1, keepdim=True)
+    move += stay * torch.eye(states)
+    gam = torch.empty(states, vocab).exponential_(generator=gen) ** (1 / concentration)  # heavy-tailed weights
+    emit = gam / gam.sum(1, keepdim=True)
+    return move[None] * emit.T[:, None, :]
+
+
+def stationary(t: torch.Tensor) -> torch.Tensor:
+    """Left eigenvector of `sum_a T[a]` with eigenvalue 1, by power iteration."""
+    m = t.sum(0).double()
+    p = torch.full((len(m),), 1 / len(m), dtype=torch.float64)
+    for _ in range(10_000):
+        p = p @ m
+    return (p / p.sum()).float()
+
+
+class Process:
+    """One block-diagonal HMM: a mixture of components, each started from its own stationary distribution."""
+
+    def __init__(self, components: list[torch.Tensor], device: torch.device):
+        vocab = components[0].shape[0]
+        sizes = [c.shape[1] for c in components]
+        n = sum(sizes)
+        t = torch.zeros(vocab, n, n)
+        init = torch.zeros(n)
+        o = 0
+        for c, s in zip(components, sizes):
+            t[:, o:o + s, o:o + s] = c
+            init[o:o + s] = stationary(c) / len(components)
+            o += s
+        self.t, self.init = t.to(device), init.to(device)
+        self.vocab, self.states = vocab, n
+        # sampling table: from state i, the joint over (token a, next state j)
+        self.joint = self.t.permute(1, 0, 2).reshape(n, vocab * n)
+
+    @torch.no_grad()
+    def sample(self, batch: int, length: int, gen: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
+        """Tokens `[B, L]` and beliefs `[B, L, S]`: the belief after reading tokens 0..t."""
+        state = torch.multinomial(self.init.expand(batch, -1), 1, generator=gen).squeeze(1)
+        belief = self.init.expand(batch, -1)
+        tokens, beliefs = [], []
+        for _ in range(length):
+            pick = torch.multinomial(self.joint[state], 1, generator=gen).squeeze(1)
+            tok, state = pick // self.states, pick % self.states
+            belief = torch.einsum("bi,bij->bj", belief, self.t[tok])
+            belief = belief / belief.sum(1, keepdim=True)
+            tokens.append(tok)
+            beliefs.append(belief)
+        return torch.stack(tokens, 1), torch.stack(beliefs, 1)
+
+    def predictive(self, beliefs: torch.Tensor) -> torch.Tensor:
+        """Bayes-optimal next-token distribution `[..., V]` from beliefs `[..., S]`."""
+        return torch.einsum("...i,aij->...a", beliefs, self.t)
+
+
+def build_process(a, device) -> Process:
+    if a.process == "mess3":
+        return Process([mess3()], device)
+    gen = torch.Generator().manual_seed(a.world_seed)
+    comps = [random_hmm(a.hmm_states, a.vocab, a.stay, a.concentration, gen) for _ in range(a.components)]
+    return Process(comps, device)
+
+
+# ---------------------------------------------------------------- model
+
+
+def rms(x: torch.Tensor) -> torch.Tensor:
+    return F.rms_norm(x, (x.shape[-1],))
+
+
+class Rotary(nn.Module):
+    def __init__(self, head_dim: int, length: int, base: float = 10_000.0):
+        super().__init__()
+        freq = base ** (-torch.arange(0, head_dim, 2).float() / head_dim)
+        ang = torch.arange(length).float()[:, None] * freq[None]
+        self.register_buffer("cos", ang.cos()[None, :, None, :], persistent=False)
+        self.register_buffer("sin", ang.sin()[None, :, None, :], persistent=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:  # [B, L, H, D]
+        x1, x2 = x.chunk(2, dim=-1)
+        c, s = self.cos[:, : x.shape[1]], self.sin[:, : x.shape[1]]
+        return torch.cat([x1 * c - x2 * s, x1 * s + x2 * c], -1)
+
+
+def linear(fan_in: int, fan_out: int, zero: bool = False) -> nn.Linear:
+    lin = nn.Linear(fan_in, fan_out, bias=False)
+    if zero:
+        nn.init.zeros_(lin.weight)
+    else:
+        bound = math.sqrt(3) * 0.5 * fan_in ** -0.5  # modded-nanogpt's CastedLinear init
+        nn.init.uniform_(lin.weight, -bound, bound)
+    return lin
+
+
+class Block(nn.Module):
+    def __init__(self, d: int, heads: int, length: int):
+        super().__init__()
+        self.heads, self.head_dim = heads, d // heads
+        self.qkv = linear(d, 3 * d)
+        self.attn_out = linear(d, d, zero=True)
+        self.mlp_in = linear(d, 4 * d)
+        self.mlp_out = linear(4 * d, d, zero=True)
+        self.rotary = Rotary(self.head_dim, length)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, l, d = x.shape
+        q, k, v = self.qkv(rms(x)).view(b, l, 3, self.heads, self.head_dim).unbind(2)
+        q, k = self.rotary(rms(q)), self.rotary(rms(k))
+        y = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), is_causal=True)
+        x = x + self.attn_out(y.transpose(1, 2).reshape(b, l, d))
+        return x + self.mlp_out(F.relu(self.mlp_in(rms(x))).square())
+
+
+class Transformer(nn.Module):
+    def __init__(self, vocab: int, d: int, layers: int, heads: int, length: int, align: str = "none",
+                 align_layer: int = 0, states: int = 0):
+        super().__init__()
+        self.embed = nn.Embedding(vocab, d)
+        self.blocks = nn.ModuleList(Block(d, heads, length) for _ in range(layers))
+        self.head = linear(d, vocab, zero=True)
+        self.align, self.align_layer = align, align_layer
+        if align != "none":  # REPA's projector shape: two hidden layers, SiLU
+            self.projector = nn.Sequential(nn.Linear(d, 2 * d), nn.SiLU(), nn.Linear(2 * d, 2 * d), nn.SiLU(),
+                                           nn.Linear(2 * d, states))
+        if align == "rad":
+            self.inject = linear(states + 1, d, zero=True)
+
+    def forward(self, tokens: torch.Tensor, keep: bool = False, control=None):
+        """`control` (RAD only) is `(target, s)`: standardized beliefs to noise (None: the model's own projection)
+        and the per-sequence noise level `[B]`. Returns logits, the residual sites if `keep`, and the projection."""
+        x = self.embed(tokens)
+        sites = [x] if keep else None
+        proj = None
+        for i, blk in enumerate(self.blocks):
+            x = blk(x)
+            if keep:
+                sites.append(x)
+            if i + 1 == self.align_layer and self.align != "none":
+                proj = self.projector(rms(x))
+                if self.align == "rad":
+                    target, s = control
+                    u = proj if target is None else target
+                    s = s[:, None, None].to(u.dtype)
+                    u = (1 - s) * u + s * torch.randn_like(u)
+                    x = x + self.inject(torch.cat([u, s.expand(*u.shape[:2], 1)], -1))
+        logits = self.head(rms(x)).float()
+        return logits, sites, proj
+
+
+# ---------------------------------------------------------------- optimizers and metrics
+
+
+def build_optimizers(model: Transformer, a, device):
+    # the projector and the injection map are auxiliary heads: AdamW, as REPA and RAD train them
+    matrices = [p for p in model.blocks.parameters() if p.ndim == 2] if a.opt == "usuitrack" else []
+    rest = [p for p in model.parameters() if not any(p is q for q in matrices)]
+    adamw = torch.optim.AdamW(rest, lr=a.lr, betas=(0.9, 0.95), weight_decay=0.0, fused=device.type == "cuda")
+    if a.opt == "adamw":
+        return [adamw], [a.lr]
+    from usuitrack import UsuiTrack
+
+    by_fan_out: dict[int, list] = {}
+    for p in matrices:
+        by_fan_out.setdefault(p.shape[0], []).append(p)
+    groups = [{"params": ps, "step_rule": "fixed", "norm_bounds": (None, math.sqrt(f))} for f, ps in by_fan_out.items()]
+    return [UsuiTrack(groups, lr=a.usui_lr, beta=0.9, rank_fraction=1.0), adamw], [a.usui_lr, a.lr]
+
+
+def lr_factor(step: int, a) -> float:
+    if step < a.warmup:
+        return (step + 1) / a.warmup
+    cool = int(a.cooldown * a.steps)
+    return min(1.0, (a.steps - step) / cool) if cool else 1.0
+
+
+def belief_r2(acts: torch.Tensor, beliefs: torch.Tensor) -> float:
+    """Affine ridge from activations to beliefs, fitted on the first half of the tokens, R² on the second."""
+    n = len(acts) // 2
+    x, y = acts.double(), beliefs.double()
+    mx, my = x[:n].mean(0), y[:n].mean(0)
+    xf = x[:n] - mx
+    gram = xf.T @ xf
+    gram += 1e-4 * gram.trace() / len(gram) * torch.eye(len(gram), device=x.device, dtype=x.dtype)
+    w = torch.linalg.solve(gram, xf.T @ (y[:n] - my))
+    pred = (x[n:] - mx) @ w + my
+    return 1 - ((pred - y[n:]).square().sum() / (y[n:] - y[n:].mean(0)).square().sum()).item()
+
+
+@torch.no_grad()
+def evaluate(model, proc, val, a, std) -> dict:
+    """Loss and geometry with the deployable model: under RAD, the control comes from the model's own projection
+    at `--rad-noise`. RAD runs also log the loss when the control is pure noise (`loss_blind`: what the blocks do
+    without it) and when it is built from the true beliefs (`loss_teacher`: the reader's ceiling)."""
+    tokens, beliefs = val
+    model.eval()
+    n_pred = tokens[:, 1:].numel()
+    pred = proc.predictive(beliefs[:, :-1])
+    bayes = -(pred.gather(-1, tokens[:, 1:, None]).clamp_min(1e-30).log()).mean().item()
+    target = beliefs[:, :-1].flatten(0, 1)
+
+    def run(source: str, noise: float, keep: bool):
+        losses, sites_all, proj_err = [], None, []
+        for s in range(0, len(tokens), a.batch):
+            tok, bel = tokens[s:s + a.batch], beliefs[s:s + a.batch, :-1]
+            control = None
+            if a.align == "rad":
+                control = (std(bel) if source == "teacher" else None, torch.full((len(tok),), noise, device=tok.device))
+            logits, sites, proj = model(tok[:, :-1], keep=keep, control=control)
+            losses.append(F.cross_entropy(logits.flatten(0, 1), tok[:, 1:].flatten(), reduction="sum"))
+            if proj is not None:
+                proj_err.append((proj.float() - std(bel)).square().mean())
+            if keep:
+                flat = [z.flatten(0, 1).float() for z in sites]
+                sites_all = flat if sites_all is None else [torch.cat([p, q]) for p, q in zip(sites_all, flat)]
+        loss = (torch.stack(losses).sum() / n_pred).item()
+        return loss, sites_all, (torch.stack(proj_err).mean().item() if proj_err else None)
+
+    loss, sites_all, proj_mse = run("own", a.rad_noise, keep=True)
+    row = {"loss": loss, "bayes": bayes, "gap": loss - bayes, "r2": [belief_r2(z, target) for z in sites_all]}
+    if proj_mse is not None:
+        row["proj_mse"] = proj_mse
+    if a.align == "rad":
+        row["loss_blind"] = run("own", 1.0, keep=False)[0]
+        row["loss_teacher"] = run("teacher", a.rad_noise, keep=False)[0]
+    model.train()
+    return row
+
+
+# ---------------------------------------------------------------- main
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--process", choices=["mess3", "mixture"], required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--world-seed", type=int, default=0)
+    p.add_argument("--components", type=int, default=32)
+    p.add_argument("--hmm-states", type=int, default=3)
+    p.add_argument("--vocab", type=int, default=16)
+    p.add_argument("--stay", type=float, default=0.9)
+    p.add_argument("--concentration", type=float, default=0.5, help="emission sparsity: lower is peakier")
+    p.add_argument("--length", type=int, default=64)
+    p.add_argument("--d", type=int, default=64)
+    p.add_argument("--layers", type=int, default=4)
+    p.add_argument("--heads", type=int, default=4)
+    p.add_argument("--opt", choices=["usuitrack", "adamw"], default="usuitrack")
+    p.add_argument("--usui-lr", type=float, default=1e-2)
+    p.add_argument("--lr", type=float, default=3e-3, help="AdamW lr (embeddings and head, or everything)")
+    p.add_argument("--batch", type=int, default=256)
+    p.add_argument("--steps", type=int, default=5000)
+    p.add_argument("--warmup", type=int, default=50)
+    p.add_argument("--cooldown", type=float, default=0.2)
+    p.add_argument("--eval-every", type=int, default=100)
+    p.add_argument("--val-seqs", type=int, default=512)
+    p.add_argument("--align", choices=["none", "repa", "rad"], default="none")
+    p.add_argument("--align-layer", type=int, default=2, help="the projector reads the residual after this block")
+    p.add_argument("--align-lam", type=float, default=0.5)
+    p.add_argument("--rad-noise", type=float, default=0.3, help="control noise at evaluation (RAD's beta_inf role)")
+    a = p.parse_args()
+
+    device = torch.device("cuda")
+    torch.manual_seed(a.seed)
+    proc = build_process(a, device)
+    val = proc.sample(a.val_seqs, a.length + 1, torch.Generator(device=device).manual_seed(10_000 + a.world_seed))
+    data_gen = torch.Generator(device=device).manual_seed(a.seed)
+    model = Transformer(proc.vocab, a.d, a.layers, a.heads, a.length, a.align, a.align_layer,
+                        proc.states).to(device)
+    opts, peaks = build_optimizers(model, a, device)
+    # beliefs standardized per channel with fixed validation statistics (no statistics over the sequence: causal)
+    flat = val[1].flatten(0, 1)
+    mean, scale = flat.mean(0), flat.std(0).clamp_min(1e-3)
+
+    def std(b: torch.Tensor) -> torch.Tensor:
+        return (b - mean) / scale
+
+    name = "-".join([f"seed{a.seed:02d}", a.process] + (
+        [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
+        [f"{a.align}{a.align_layer}-lam{a.align_lam:g}"] if a.align != "none" else []))
+    a.out.mkdir(parents=True, exist_ok=True)
+    log, t0 = [], time.time()
+    for step in range(a.steps + 1):
+        if step % a.eval_every == 0 or step == a.steps:
+            row = {"step": step, "time": time.time() - t0, **evaluate(model, proc, val, a, std)}
+            log.append(row)
+            extra = "".join(f" {k} {row[k]:.4f}" for k in ("proj_mse", "loss_blind", "loss_teacher") if k in row)
+            print(f"{step:6d} loss {row['loss']:.4f} gap {row['gap']:.4f} r2 "
+                  + " ".join(f"{r:.3f}" for r in row["r2"]) + extra, flush=True)
+        if step == a.steps:
+            break
+        tokens, beliefs = proc.sample(a.batch, a.length + 1, data_gen)
+        target = std(beliefs[:, :-1])
+        s = torch.rand(a.batch, device=device)
+        logits, _, proj = model(tokens[:, :-1], control=(target, s) if a.align == "rad" else None)
+        loss = F.cross_entropy(logits.flatten(0, 1), tokens[:, 1:].flatten())
+        if a.align == "repa":
+            loss = loss + a.align_lam * (proj.float() - target).square().mean()
+        elif a.align == "rad":
+            w = (1 - s).square() / ((1 - s).square() + s.square())
+            loss = loss + a.align_lam * (w[:, None, None] * (proj.float() - target).square()).mean()
+        loss.backward()
+        f = lr_factor(step, a)
+        for opt, peak in zip(opts, peaks):
+            for g in opt.param_groups:
+                g["lr"] = peak * f
+            opt.step()
+            opt.zero_grad(set_to_none=True)
+    (a.out / f"{name}.json").write_text(json.dumps({"args": {k: str(v) for k, v in vars(a).items()}, "log": log}))
+
+
+if __name__ == "__main__":
+    main()
