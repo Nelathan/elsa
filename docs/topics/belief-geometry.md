@@ -266,7 +266,7 @@ control); REPA oracle with a Stiefel head.
   moving is a hard constraint. The prediction held for the oracle and failed for SRA.
 - **Seeds 2 and 3 and variants (λ 2, block 1→3, EMA decay .999) are running in `bg7-sra`.**
 
-## Teacher-free future: `bg6-mtp` (queued after `bg3` and `bg5`)
+## Teacher-free future: `bg6-mtp` (done)
 
 The self-code result says the force must carry information the site lacks. The cleanest teacher-free source is
 the data's future: a predictive state *is* a sufficient statistic of the future, and here the next tokens'
@@ -285,3 +285,36 @@ Seed 1, M 32, full-rank UsuiTrack 1e-2, λ .5: block 2 with H ∈ {1, 8, 32}; H 
 - H 32 helps the component part of the belief and is noisier; roughly equal to H 8.
 - The Stiefel head forces the forecast logits to be a rotation of the residual: if the residual must hold the
   belief linearly, that is the right constraint, and it beats the MLP head on block-2 R².
+
+**Result (seed 1):**
+
+| arm | gap @200 | @500 | @1000 | @3000 | block-2 R² .8 at | block-3 R² .8 at | belief R² final | forecast R² final |
+|---|---|---|---|---|---|---|---|---|
+| base (s1 / s2 / s3) | .064 / .067 / .070 | .037 / .033 / .035 | .025 / .027 / .026 | .0083 / .0074 / .0085 | – | 700 / 700 / 600 | .27 .59 .84 .71 | .64 .73 .88 .91 |
+| MTP block 2, H 1 | .063 | .033 | .023 | .0078 | 1300 | 400 | .46 .84 .90 .73 | .68 .89 .93 .92 |
+| MTP block 2, H 8 | .060 | .034 | .024 | .0078 | 1900 | 400 | .44 .83 .90 .73 | .68 .89 .93 .92 |
+| MTP block 2, H 32 | .061 | .034 | .024 | .0072 | 3000 | 400 | .41 .80 .90 .73 | .67 .87 .93 .92 |
+| MTP block 2, H 8, λ 2 | .065 | .037 | .024 | .0073 | 800 | 400 | .48 .86 .90 .72 | .69 .90 .94 .92 |
+| MTP block 2, H 8, Stiefel | .064 | .036 | .024 | .0077 | – | 400 | .52 .79 .91 .72 | .70 .89 .94 .92 |
+| MTP block 1, H 8 | .060 | .035 | .024 | .0077 | – | 400 | .60 .75 .89 .72 | .77 .81 .92 .91 |
+| reruns: inject k 1 / k 128 | .065 / .065 | .038 / .035 | .025 / .027 | .0085 / .0084 | – | 600 / 600 | ≈ base | ≈ base |
+| rerun: pull k 128, λ .1 | .075 | .039 | .026 | .0087 | – | – | .15 .32 .77 .72 | .60 .55 .81 .91 |
+
+- **Mid-depth prediction builds the geometry fast:** block-3 belief R² reaches .8 at step 400 in every MTP arm,
+  against 600–700, and block 2 holds .80–.86 against .59. It is the fastest geometry of any teacher-free arm.
+- **The loss gains less than the geometry:** gap @1000 .023–.024 against .025–.027, a small edge within reach of
+  the seed spread. Faster geometry does not translate one to one into a lower loss here.
+- **The horizon does not matter (prediction failed):** H 1, 8 and 32 are alike. What works is an auxiliary
+  prediction head at mid depth (early exit), not "the future" as such. In this toy the next token already
+  carries most of what separates the beliefs over a run of tokens.
+- **The self-code reruns confirm bg3:** soft or 1-sparse injection is neutral, and the soft pull flattens.
+- **SRA seeds so far (`bg7-sra`):** 2→3 gap @1000 .021 / .023 / .021 against the baseline's .025 / .027 / .026, and
+  @500 .033 / .032 / .030 against .037 / .033 / .035. That is consistent over 3 seeds; at 3000 it is .0070 /
+  .0076 / .0077 against .0083 / .0074 / .0085. **SRA is the better loss force, MTP the faster geometry force.**
+
+## Depth 8: `bg8-deep` (running)
+
+Does the teacher-free gain grow with depth, as SRA's own setting (deep DiTs) suggests? 8 blocks, otherwise as
+before: baseline (2 seeds), SRA 3→6 (2 seeds), 3→4, 2→6, REPA oracle at block 3, MTP block 3 H 8.
+**Expected:** the oracle's and SRA's margins grow, because a deeper model has more depth for its mid layers to
+lag behind; SRA 3→6 beats 3→4 more clearly than at depth 4.

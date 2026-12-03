@@ -116,13 +116,31 @@ regresses the EMA copy's block 3 or block 4 on the same tokens:
 - **Running (`bg7-sra`):** seeds 2 and 3 for 2→3 and 2→4 and a third baseline seed; λ 2, block 1→3, EMA decay
   .999.
 
-**`bg6-mtp` (queued), the teacher-free future.** A predictive state is by definition a sufficient statistic of the
-future. So block 2 gets a head that predicts the next H tokens (multi-token prediction moved to mid depth), with
-no teacher, only the data. The arms are H 1, 8 and 32, a rigid head, block 1, and a stronger λ.
-- Prediction: H 8 forms the geometry sooner (block-3 R² .8 by step 500) and lands at about .022 gap @1000,
-  between the baseline and the oracle.
-- If this works, the DiT analogue is clear: ask a mid-depth site to predict the denoising target at *other*
-  noise levels, a future in t rather than in tokens.
+**Mid-depth multi-token prediction builds the geometry fastest, but gains less loss** (`bg6`, seed 1). Block
+2 gets a head that predicts the next H tokens:
+- Block-3 belief R² reaches .8 at step 400 in every arm, against 600–700 for the baseline, and block 2 holds
+  .80–.86. It is the fastest geometry of any teacher-free arm.
+- The gap at step 1000 is .023–.024 against .025–.027, a small edge.
+- H 1, 8 and 32 are alike. So it is the mid-depth prediction head that helps, not the far future. I predicted
+  the horizon would matter, and it does not.
+
+**SRA holds up over 3 seeds at step 1000:**
+
+| | seed 1 | seed 2 | seed 3 |
+|---|---|---|---|
+| baseline, gap @1000 | .025 | .027 | .026 |
+| SRA 2→3, gap @1000 | .021 | .023 | .021 |
+| baseline, gap @3000 | .0083 | .0074 | .0085 |
+| SRA 2→3, gap @3000 | .0070 | .0076 | .0077 |
+
+- At step 1000 it is about 16 % lower on every seed. At step 3000, about 9 % lower on the mean, inside the
+  seed spread.
+- **SRA is the better loss force, and MTP the faster geometry force.**
+
+## Running
+
+**`bg8-deep`.** The same comparison at depth 8: baseline, SRA 3→6 (two seeds each), 3→4, 2→6, the oracle and MTP.
+If the teacher-free gain grows with depth, as SRA's deep-DiT setting suggests, that matters for the DiT.
 
 ## Notes
 
