@@ -27,6 +27,10 @@ the same data? That is REPA's effect without REPA's teacher, for a DiT or a lang
 
 ## Now
 
+**Overnight 2026-12-03 → 04 (Daniel asleep, released to work through the night): after every compaction, make
+this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
+
+- **`bg4-tracked` (running):** UsuiTrack all-tracked (`rank_fraction` .05) baseline, oracle and self-code arms.
 - **`bg3-code` (running):** teacher-free self-code arms (pull toward the k-sparse reconstruction, inject it
   back as RAD does, both), forecast R², and the harder M 128 mixture. Predictions in the topic file.
 - **Lab commits:** experiment code is committed on `lab` as it stabilizes; `main` stays clean and is Daniel's.
