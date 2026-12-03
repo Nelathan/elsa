@@ -16,11 +16,21 @@ steps, stochastic rounding and bounded weights may be enough); that is a finding
 
 ## Now
 
-**`geo2`** (started 2026-12-02 23:50, `experiments/runs/geo2/`, code `cbfc80a`): corrected counts, 15k steps
-past grok (UsuiTrack) and 60k (AdamW task only): task only, ELSA MLP β 0 / .1, the minor regime `lam = 0.01` at
-`P = 10` and `P = 1`, ELSA attention β .1, PCA pull .1, PCA push 1.
+**Stall and rerun (2026-12-03 06:53).** `ea8abfc` moved the decompositions to float64 on the CPU; every job started
+after it ran a full-width BLAS pool, and 10 parallel jobs on 16 cores thrashed (load 87; a 512² `eigvalsh` took
+> 15 s instead of 66 ms single-threaded). No such job finished between 00:31 and 06:46. All were killed and the
+unfinished jobs requeued (`jobs-rerun.txt` in each run dir) with `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`, which every
+parallel grid launch needs from now on. Rerun: `geo1` 14 (all of G4, including the 3 ELSA arms that hit the CUDA
+`eigh` failure), `geo2` 13; 13 jobs at once.
 
-**`geo1`** (started 2026-12-02 22:45, `experiments/runs/geo1/`, code snapshot `d9735de` in `src/`, branch `lab`).
+**`geo2`** (started 2026-12-02 23:50, `experiments/runs/geo2/`, code `cbfc80a` + `ea8abfc`'s `geometry.py`):
+corrected counts, 15k steps past grok (UsuiTrack) and 60k (AdamW task only): task only, ELSA MLP β 0 / .1, the minor
+regime `lam = 0.01` at `P = 10` and `P = 1`, ELSA attention β .1, PCA pull .1, PCA push 1. Done: task only (UsuiTrack
+101 / 102, AdamW 101), ELSA MLP β 0 / .1 both seeds, `lam` .01 P 10 seed 101, `lam` .01 P 1 seed 102. The other 8
+hit CUDA OOM at 13 parallel jobs (11.6 GB card, ~0.9 GB each) and are rerunning at 4 (`jobs-rerun2.txt`).
+
+**`geo1`** (started 2026-12-02 22:45, `experiments/runs/geo1/`, code snapshot `d9735de` in `src/`, branch `lab`;
+complete 2026-12-03 08:30).
 Every arm logs spectra at every eval (`--spectrum`): covariance eigenvalues of the "=" rows at each site (attention
 row, `Wo` input, MLP hidden, residual = block output), train and validation, against a column-shuffled null edge;
 squared singular values of every weight against an entry-shuffled null; for ELSA banks, within/between-cluster
@@ -43,13 +53,14 @@ Everything the handover raised, and where it stands. Nothing leaves this list wi
 | Conscience assignment (agreed direction 1) | built (`ElsaBank(conscience=β)`, reference + Triton, tests); `geo1` G1, G4 |
 | Residual PCA pull/push (agreed direction 2) | built in the harness (`geometry.ResidualPCA`); `geo1` G2, G4 |
 | Signal count above a shuffled null (activations) | built (`geometry.activation_spectrum`); all `geo1` arms |
-| Weight spectrum over training, outliers emerging and reabsorbed (transient BBP) | built (`geometry.weight_spectrum`); all `geo1` arms |
-| Readings: count up / count flat while stable rank falls (squeezing noise) / both fall (eating signal) | to read from `geo1` |
-| Schedule direction (A) early-hard-ease-out vs (B) late onset | `geo1` G3 |
+| Weight spectrum over training, outliers emerging and reabsorbed (transient BBP) | measured (`geo2`, 15k / 60k past grok): no reabsorption; attention outliers hold, block-0 `ffn.output` has a transient row concentration at grok; under AdamW block 1 forms outliers only after grok |
+| Readings: count up / count flat while stable rank falls (squeezing noise) / both fall (eating signal) | read (`geo2`): every ELSA MLP arm eats signal at block 1's MLP after grok (scale-blind count → 1–13; task only → 70–79) |
+| ELSA creates massive channels at its site (nanodit risk) | confirmed (`geo2`, all MLP arms incl. conscience and `lam` .01): one hidden unit carries 21–98 % of the variance (task only 2–6 %); a redistribution under pinned norms |
+| Schedule direction (A) early-hard-ease-out vs (B) late onset | `geo1` G3: no difference in grok speed on mod 97; after ease-out the clusters dissolve |
 | Within-cluster collapse (level 1) vs population collapse (level 2) | measured: `nuance` (within, between, `z − c` spectrum) and dead / effective K |
 | Is ~half the centroids dead acceptable? | open; G1 separates starvation from genuine archetype count |
 | Does `cost_axis_split` stay alongside conscience? | answered (`geo1` G1): redundant; conscience alone revives, adding the split changes nothing |
-| λ keyed to the spectrum instead of the step | open, after `geo1` |
+| λ keyed to the spectrum instead of the step | open; `geo2`: a fixed `lam` takes over post-grok (`grad_ratio` .004 → 1), but keying it to the task gradient alone would not stop the channel (it forms at ratio .008) |
 | Other push candidates: shell hinge, centre-of-mass pull, entropy pair, Sinkhorn, LVQ2 margin | not agreed, not built |
 | Uniform centroid repulsion (`push`) | built and measured: fails (`push1`) |
 | nanodit: lower λ at equal K (mid/low-t damage), meta pre/post renorm, massive-activation channels | nanodit only, after mod 97 |
@@ -57,8 +68,9 @@ Everything the handover raised, and where it stands. Nothing leaves this list wi
 
 ## Next
 
-1. Read `geo1`: outlier dynamics around grokking (task only, both optimizers), then what conscience, PCA and the
-   schedule do to them. Pick the configuration to carry to nanodit.
+1. Finish `geo2` (attention β .1 and PCA past grok, two `lam` .01 seeds) and `geo1` G4 (AdamW). Answered already:
+   neither conscience nor `lam` .01 avoids the MLP-site channel; ease-out does. Open: does the attention site stay
+   clean past grok? Then pick what to carry to nanodit (candidates: attention site only, or MLP with ease-out).
 2. The maintainer's follow-up idea after the push experiment (not yet described).
 3. Pick the mod 97 headline config, then run 8 seeds (1–8) at the paper's eval cadence (1000).
 4. Moment-share measurement on LFM3 and on nanodit; the target is ELSA at about 10 % of the moment.
@@ -114,7 +126,116 @@ per matrix; the moment raises its share 1.3–3.6× (typically 2×; ceiling √(
 ELSA's gradient is coherent across steps and the task's is not; its drive share is 5–25 %, up to 0.8 on block 1
 head 2 `Wq`/`Wk`. `lam` 0.01 at `P = 1` or 0.1 at `P = 10` is the range that keeps it a minor force.
 
-### `geo1` (running; interim, 2026-12-02 23:50)
+### `geo2` (complete 2026-12-03 08:05; `lam` 0 observer controls running)
+
+**No transient BBP reabsorption on mod 97.** Under UsuiTrack (seeds 101 / 102, grok 4.0k / 4.2k, 15k steps past
+it) attention `Wv`/`Wo` outliers rise through grok and hold (block 0 `Wv` 14–18, `Wo` 10–15, block 1 `Wo`/`Wv` 8–13
+at 19k); the one dip, block 0 `Wo` in seed 102 (3 → 1 for 5.6–6.6k, then 11–15), is two evals long. Under AdamW (grok 111k, 60k past it) block 0 forms its outliers early and holds them; block 1's attention
+and `ffn.input` stay in the bulk (0–1 outliers) until grok and only then leave it (`Wo` 1 → 12, `Wv` 0 → 12,
+`ffn.input` 1 → 17 by 166k). Grokking here is the onset of block 1's weight structure, not its reabsorption.
+
+**The one transient is a row concentration, not a spectral one.** Block 0 `ffn.output` (UsuiTrack, all three runs
+including ELSA): the within-row-null count goes 10–11 at val ≈ 85 % → 1 at grok → 6–10 by 8.6k. Its Frobenius mass is
+pinned (total 128, the norm ceiling) and the leading squared singular values hardly move (≈ 3.4 → 3.3–4.5); what
+moves is the row null's edge, 2.3 → 3.0–4.6 → 2.4, i.e. the block-0 MLP's write concentrates into a few residual
+channels at grok and spreads back afterwards. The entry-null count stays at 8–10 throughout.
+
+**Task-only residual after grok: a channel grows, structure holds.** Block 0 residual at "=": covariance count
+21 → 4 by 18.6k, but the scale-blind count holds at 24–27 while `chan_max_share` rises .015 → .063. Read with the
+raw count this would look like the residual losing signal; it is one channel gaining scale. Block 1 MLP hidden:
+scale-blind count 48 at grok → 64–77 after it: post-grok features form in block 1.
+
+**ELSA at the MLP site makes massive channels and eats block 1's MLP signal** (`P = 10`, `lam = 0.1`, β 0, seed
+101; grok 4.4k, neutral). `chan_max_share` of the MLP hidden: block 0 .19–.36 from 2.6k on (task only .02–.06),
+block 1 .14–.26 (task only .01–.04). Scale-blind counts: block 0 56 → 25 (task only 59 → 34), block 1 52 at grok →
+4 at 18.6k (task only → 76). The handover's third reading, eating signal, at the block that builds its features
+after grok. Block 1 `ffn.input` weights never leave the bulk under ELSA (1–2 outliers, task only 8–10).
+
+**No ELSA MLP arm escapes it, and the minor regime does not exist post-grok** (UsuiTrack, validation rows at "=";
+`cms` = `chan_max_share` of the MLP hidden, `nc` = scale-blind signal count; seeds 101 / 102):
+
+| arm | grok | cms b0 grok → end | nc b1 grok → end | `mean_cos` end | dead end |
+|---|---|---|---|---|---|
+| task only | 4.0k / 4.2k | .06 → .02 / .02 → .02 | 48 → 79 / 51 → 70 | | |
+| `lam` .1, P 10, β 0 | 4.4k / 4.8k | .29 → .36 / .23 → .32 | 44 → 9 / 52 → 6 | .95 / .95 | .42 / .53 |
+| `lam` .1, P 10, β .1 | 4.2k / 4.6k | .40 → .48 / .34 → .48 | 47 → 6 / 49 → 12 | .97 / .98 | 0 / 0 |
+| `lam` .01, P 10, β .1 | 3.6k / 5.0k | .21 → .23 / .04 → .48 | 48 → 13 / 52 → 35 | .96 / .96 | 0 / 0 |
+| `lam` .01, P 1, β .1 | 4.0k / 4.4k | .43 → .60 / .46 → .98 | 42 → 2 / 35 → 1 | 1.0 / .99 | 0 / 0 |
+| attention, `lam` .1, P 10, β .1 | 4.0k / 4.4k | .07 → .02 / .02 → .02 | 49 → 82 / 51 → 73 | .92 / .97 | 0 / 0 |
+
+Conscience keeps every centroid alive but does not touch the channel (it grows, .48). Grokking is neutral in every
+arm; the damage is to what the network builds after it.
+
+*Why the minor regime fails:* ELSA's share of the gradient is not a constant of `lam`. `grad_ratio`
+(‖g_ELSA‖ / ‖g_task‖ on active steps) at `lam` .01, P 10 runs 0.004 (step 400) → 0.1 (3k) → 0.23 (grok) → 0.8–1.0
+(10k+): the task gradient vanishes as the loss saturates and any fixed `lam` takes over (`mean_cos` .34 → .95
+alongside). But the channel does not need a large share: at `lam` .01, P 1 the ratio is 0.008 at step 2.2k and the
+channel already holds 39 % of the hidden variance. Under UsuiTrack a ~1 % force applied every step is enough.
+
+*Not norm growth:* both MLP matrices sit at their UsuiTrack norm ceiling throughout (`ffn.input` total 512,
+`ffn.output` 128, ELSA and task only alike). ELSA redistributes the fixed mass: one hidden unit's variance goes
+3 → 141 → 55 while it takes 99 % of the total; the block-0 MLP at "=" ends rank 1 (val 100 %). Task only also loses
+~60 % of its ReLU units after grok (live 512 → 204–231), so dead units are normal; the dominant unit is ELSA's.
+
+**Only ease-out avoids it, and the attention site does not show it** (`geo1`, hidden stable rank = total / top
+eigenvalue, the proxy available there; grok, seed mean). MLP site, `lam` .1, P 10: constant 1.95 / 1.74 (b0 / b1),
+β .1 1.99 / 1.91, onset at 1500 1.76–1.87 / 1.69–1.76, ease-out by 1500 15.3–15.7 / 11.4–12.0; task only 14.2 /
+13.5. The channel forms at 2.2–3k, after memorization; ELSA that is off by then leaves none (and leaves no clusters
+either, `mean_cos` .45). Attention site (`lam` .1, P 10, β 0 / .1): `Wo`-input signal 22.5–23 / 14–15 and stable rank
+19.8–20.4 / 12.5–13.1, task only 24.2 / 15 and 19.8 / 12.2: no trace up to grok; post-grok in the `geo2` rerun.
+Untested guess: the ReLU hidden gives ELSA a cheap direction (scale one unit), the linear `Wo` input does not.
+
+**The attention site stays clean past grok, and is the one place clusters look like a galaxy** (`geo2`, β .1, both
+seeds). `Wo`-input `chan_max_share` .01–.03 and scale-blind counts at task-only level to 19k steps, and block 1's
+MLP still builds its post-grok features (82 / 73, task only 79 / 70). Block 0's bank: all 32 centroids used,
+within .06–.08 against between .13–.19 from step 1000 to 18k, `z − c` signal 4 / 8: tight, separated clusters with
+a little nuance. Block 1 shrinks (between .02–.06) and in seed 101 drops to 11 used for a while. The MLP site is the
+black hole: between .008–.017 < within .03 by 10k. Caveat: the attention row at "=" is a two-parameter family
+(x, y), possibly clustered on its own, and `grad_ratio` there is 2–77 after grok (the task gradient is gone, not
+ELSA large). Control: `lam = 0` banks (passive k-means on task-only geometry), `jobs-control.txt`.
+
+**Residual PCA ratchets after grok too** (`geo2`): pull .1, neutral up to grok (4.0k / 3.0k), ends with the block-0
+MLP hidden at `chan_max_share` .42 / .75 and residual scale-blind count 1 / 1. Push 1 (5.0k / 6.4k) holds the
+residual but block 1's MLP builds no post-grok features (20 / 23, task only 79 / 70). Fixed-weight regularizers on
+this task all take over once the task gradient vanishes.
+
+**Control: the attention-site galaxy is the task's own geometry** (`lam = 0` banks, β .1, P 10, passive k-means on
+task-only training, seeds 101 / 102). Attention `Wo` input at "=": `mean_cos` .87–.95, all 32 used, block 0 within
+.06–.11 / between .16–.24, nuance 4–5 / 8; ELSA at `lam` .1 is the same shape a little tighter (block 0 within
+.06–.08; block 1 within .01–.03 around grok against .04–.13). MLP hidden: `mean_cos` .37–.56, within .45–.60
+against between .56–.77, i.e. no cluster structure at all; ELSA forces one (within .03, between .01): a black hole
+where the task has none. So on mod 97 ELSA either tracks structure that exists (attention: harmless, no effect) or
+imposes it where none exists (MLP: collapse). No arm shows structure the task would not build itself.
+
+**Under AdamW the speedup is not compression** (`geo1` G4, seed 101; task only 111k): residual PCA pull 1 compresses
+as hard as ELSA (residual stable rank 1.9 / 1.0, MLP hidden 1.9 / 1.6) and groks at 91.5k; push 1 88k; both 101.5k.
+ELSA: attention `lam` 1 35k with only mild compression, MLP `lam` 10 34.5k. What separates the arms is the weight
+norm path (Frobenius², step 30k; task only at 30k / 60k): block 1 `Wv` 79 (task, 60k) / 166 (ELSA attention) / 205
+(ELSA MLP) / 123 (pull) / 117 (push); output head 4.3k → 24.8k (task) / 0.7k / 1.8k / 9.5k / 0.9k. ELSA's tangent
+gradient (scale-invariant loss) grows the block weights against weight decay and the head stays small, i.e. the
+network learns inside rather than by scaling logits (the lazy → rich transition of Omnigrok). UsuiTrack pins the
+norms and gets there without help, which is why ELSA adds nothing there. Hypothesis: weight norms read on seed 101
+only, and push 1 keeps the head small (0.9k) yet groks at 88k / 86k, so head size alone does not explain it. The
+structure-free test: ELSA with `--alpha 0` (frozen random centroids, same force, no learned archetypes).
+
+**G4, final** (AdamW, paper protocol, seeds 101 / 102, max 150k):
+
+| arm | grok |
+|---|---|
+| task only | 111k / 101k |
+| ELSA attention `lam` 1, β 0 | 35k / 37.5k |
+| ELSA attention `lam` 1, β .1 | 84k / 129.5k |
+| ELSA MLP `lam` 10, β 0 | 34.5k / 24.5k |
+| ELSA MLP `lam` 10, β .03 | 46.5k / 32.5k |
+| ELSA MLP `lam` 10, β .1 | 35.5k / none |
+| PCA pull 1 | 91.5k / 149k |
+| PCA push 1 | 88k / 86k |
+| PCA pull 1 + push 1 | 101.5k / 104.5k |
+
+Conscience removes most of ELSA's AdamW speedup (attention 3× → 1.1×; MLP β .1 seed 102 never groks): spreading the
+assignment over the bank costs the effect, another sign it is not the archetype structure that helps.
+
+### `geo1` (complete)
 
 **Measurement validated, then corrected.** On planted data the column-shuffle null recovers 5/5 and 20/20
 directions (±1 false positive on pure noise; sub-BBP signals are missed, as they should be). But it keeps channel
@@ -135,10 +256,10 @@ massive-channel artifact above.
 
 **ELSA at the MLP site inflates a few hidden units.** Under ELSA (`P = 10`, `lam = 0.1`, any β) the "=" MLP hidden
 covariance has eigenvalues 46, 33, 17, … against task-only 5, 3, 3, …, with the null edge at 32–51 against 3–4:
-a few channels carry 10–40× the variance. Likely cause: ELSA's loss is scale-invariant in the row (`center_l2`), and
-tangent gradient steps on a scale-invariant loss grow the norm. So ELSA creates massive-activation channels at the
-site it taps, the risk the handover flagged for nanodit. Grokking is unaffected here. To confirm with `geo2`'s
-standardized counts and `chan_max_share`.
+a few channels carry 10–40× the variance. So ELSA creates massive-activation channels at the site it taps, the
+risk the handover flagged for nanodit. Grokking is unaffected here. Confirmed by `geo2`'s `chan_max_share`
+(above). (The norm-growth explanation first written here is wrong under UsuiTrack: `geo2` shows both MLP matrices
+at their norm ceiling throughout; the channel is a redistribution of fixed mass.)
 
 **Conscience revives the population inside the cap** (G1, UsuiTrack, `P = 10`, `lam = 0.1`; final eval):
 
@@ -165,6 +286,35 @@ tiling of a continuum, not duplicated clusters. Grokking is neutral throughout.
 Squeezing the bulk moves the null edge, the signal subspace shrinks, the bulk grows: the handover's "needs an
 untouched margin below the edge", observed. Note the "=" residual of block 0 can afford it here, because block 1
 reads the operands from the other positions.
+
+**Residual PCA, full G2** (UsuiTrack, seeds 101 / 102; residual signal count and stable rank at grok, block 0 / 1;
+task only: grok 3.3–3.9k, signal ≈ 19 / 15, stable rank ≈ 12 / 12.6):
+
+| pull | push | grok | residual signal | residual stable rank |
+|---|---|---|---|---|
+| .1 | 0 | 2.9k / 4.2k | 9, 11 / 7, 9 | 5.4, 7.0 / 4.8, 6.5 |
+| 1 | 0 | 3.2k / 4.7k | 1, 9 / 1, 9 | 1.0, 6.1 / 1.0, 6.2 |
+| 10 | 0 | 2.6k / 2.7k | 1, 9 / 1, 9 | 1.0, 6.2 / 1.0, 5.8 |
+| 0 | .1 | 3.7k / 4.5k | 32, 23 / 33, 25 | 26.9, 21.6 / 26.5, 22.6 |
+| 0 | 1 | 4.8k / 5.2k | 36, 30 / 35, 32 | 30.5, 28.6 / 30.1, 28.8 |
+| .1 | .1 | 3.0k / 4.0k | 20, 16 / 20, 17 | 16.4, 12.7 / 15.9, 13.7 |
+| 1 | 1 | 4.4k / 5.6k | 25, 25 / 25, 22 | 19.3, 19.3 / 20.1, 19.6 |
+| 0 | 10 | 12.4k / 20.8k | 30.5, 33.5 (mean) | 25.5, 31.4 (mean) |
+
+Both terms do what they say: the pull concentrates the residual (and ratchets to rank 1 at block 0 for pull ≥ 1),
+the push spreads the signal over more directions (block 0 signal 19 → 36 at push 1). Grokking tracks it weakly:
+compressing arms grok a little earlier (pull 10: 2.6–2.7k), spreading arms later (push 1: 4.8–5.2k; push 10:
+12.4k / 20.8k, 3–5× slower, the one clearly harmful arm). Across all 63
+grokked UsuiTrack runs of `geo1` the rank correlation between grok step and residual compression is only .25–.28,
+carried by these extremes: no law, a tendency. Pull .1 with push .1 keeps the residual near task-only shape and is
+neutral, the "minor regularizer" setting if one is wanted.
+
+**Schedule direction, G3** (UsuiTrack MLP, `lam = 0.1`, `P = 10`, seeds 101 / 102): (A) ease-out by 1500: grok
+3.3k / 4.1k (β 0), 3.4k / 4.1k (β .03); (B) onset at 1500: 4.0k / 4.1k (β 0), 3.9k / 4.4k (β .03). Within noise of
+each other and of no schedule (3.9k / 4.1k). After the ease-out the clustering dissolves (`mean_cos` at grok
+.45–.48, against .86–.87 with onset): the task does not keep the
+archetypes once ELSA lets go. That is the "collapse locally, then spread again" the maintainer asked for, happening
+on its own, at no cost to grokking.
 
 ### `push1`, UsuiTrack arms (2026-12-02)
 
