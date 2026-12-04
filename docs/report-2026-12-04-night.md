@@ -128,7 +128,7 @@ nanodit has both. That is my recommendation; the design is yours to veto.
 
 **Depth 12 (`bg15`, 3 seeds): the gain grows with depth.**
 
-| SRA from a third of the way in to three quarters, gap at 3000 on EMA weights | gain |
+| SRA (depth 4: 2→3, 8: 3→6, 12: 4→9), gap at 3000 on EMA weights | gain |
 |---|---|
 | depth 4 | about 0 (it was all EMA averaging) |
 | depth 8 | −7 % |
