@@ -94,6 +94,29 @@ One thing you predicted shows up: the full-rank last block drops belief R² from
 forecast R² at .91. It discards the parts of the belief that don't matter for the future. The rank-32 runs never
 get that far.
 
+**The verdict (`bg11`): it is the EMA.**
+
+| | gap @2400 (before cooldown) | 1000-step budget, own cooldown |
+|---|---|---|
+| baseline, live weights | .0219 (3 seeds) | .0126 (2 seeds) |
+| baseline, **its own EMA weights** | **.0091** | – |
+| SRA 2→3 λ 2, live | .0153 | .0125 |
+| SRA 2→3 λ 2, EMA weights | .0083 | – |
+| oracle | .0172 | **.0097** |
+
+- The baseline's own EMA beats SRA's live weights by far, and EMA against EMA, SRA is within noise. With an
+  honest budget, base and SRA are identical, and the oracle is 23 % better.
+- **So in this toy no teacher-free force gave a loss speedup** (self-codes, SRA, MTP), and all of them except
+  the codes gave geometry. Only real information sped up the loss.
+- **Why, as I read it:** everything here arrives through the next-token loss, so a self-target can only reroute
+  gradient, not add knowledge. A teacher-free force can only help where optimization is the bottleneck, not
+  information.
+- **The open door:** depth. A deep net's early blocks get a weak, late signal, and that is where SRA's paper
+  works (SiT-B, 3 → 8).
+- **SRA's own ablation leans on the EMA:** a plain-copy teacher gives FID 35.7, worse than the 33.0
+  baseline. Its cleaner-noise teacher adds real information that the toy's teacher lacks. Worth checking
+  whether its baseline FID uses EMA weights.
+
 ## Running and queued
 
 **A teacher-free target from deeper in the model works** (SRA style, one seed; seeds running). Block 2's projector
@@ -183,8 +206,9 @@ cooldown cuts it about 3× for every arm:
 
 ## Running
 
-**`bg8-deep`.** The same comparison at depth 8: baseline, SRA 3→6 (two seeds each), 3→4, 2→6, the oracle and MTP.
-If the teacher-free gain grows with depth, as SRA's deep-DiT setting suggests, that matters for the DiT.
+**`bg8-deep` → `bg12-deepema`.** Depth 8. So far SRA 3→6 is at .0070 after cooldown against .0078 (2 seeds),
+the oracle at .0061. bg12 repeats this with the EMA readout and 1000-step budgets, the fair test of whether
+depth gives a teacher-free force something to fix.
 
 ## Notes
 

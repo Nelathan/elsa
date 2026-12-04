@@ -382,3 +382,35 @@ the baseline's level (.0218 at 2400 against .0224), and @3000 it is .0079. The p
 - **`bg11-emactl` (running):** logs `gap_ema`, the baseline's own EMA weights' loss. If the base EMA sits near
   .016 on the plateau, the SRA gain is the EMA's. Also budget runs: 1000 steps with their own cooldown, base
   against SRA λ 2 and the oracle. That is the honest convergence-speed test.
+
+## EMA control and budgets: `bg11-emactl` (done) — the verdict on SRA here
+
+| | step 1000 | step 2400 (constant lr) | step 3000 (after cooldown) |
+|---|---|---|---|
+| base, live weights (3 seeds) | .0252 / .0269 / .0260 | .0234 / .0216 / .0208 | .0081 / .0076 / .0084 |
+| **base, its own EMA weights** | .0126 / .0119 / .0121 | **.0092 / .0093 / .0089** | .0075 / .0073 / .0078 |
+| SRA 2→3 λ 2, live (2 seeds) | .0195 / .0208 | .0147 / .0158 | .0078 / .0078 |
+| SRA 2→3 λ 2, EMA weights | .0124 / .0128 | .0079 / .0087 | .0072 / .0076 |
+
+| 1000-step budget, its own cooldown | gap @1000 |
+|---|---|
+| base (2 seeds) | .0126 / .0125 |
+| SRA 2→3 λ 2 (2 seeds) | .0120 / .0130 |
+| REPA oracle (1 seed) | **.0097** |
+
+- **Confirmed: SRA's loss gain in this toy is the EMA's averaging.** The baseline's own EMA weights sit at .009
+  on the plateau, far below anything SRA's live weights reach. EMA against EMA, SRA is within noise (.0083
+  against .0091 at 2400, .0074 against .0075 at 3000). With an honest 1000-step budget, base and SRA are
+  identical, and the oracle is 23 % better.
+- **What remains of SRA is geometry:** block 2 holds .80 belief R² against .59, at no loss gain.
+- **Why (reasoning, not measured):** in this toy everything there is to learn arrives through the next-token
+  loss, so a self-target cannot add knowledge, only reroute gradient. The oracle helps because it hands over
+  the world model: the 32 HMMs' structure, which the model otherwise extracts from data slowly. A teacher-free
+  force can then only help where optimization is the bottleneck (poor conditioning, a weak signal reaching
+  early blocks in deep nets), not where information is.
+- **For SRA's DiT result:** its own ablation shows the EMA carries much of it there too (plain-copy teacher,
+  α = 0: 35.7, worse than the 33.0 baseline; with EMA: 29.1). Its cleaner-noise teacher is real privileged
+  information, which the toy's teacher lacks (31.1 → 29.1). Whether SiT's baseline FID is taken with EMA
+  weights decides how much of SRA's gain is averaging; check in the paper (`sources/` does not have it yet).
+- **`bg12-deepema`:** the same EMA-controlled comparison at depth 8, where conditioning could matter, plus
+  1000-step budgets.
