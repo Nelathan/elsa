@@ -367,6 +367,14 @@ def belief_r2(acts: torch.Tensor, beliefs: torch.Tensor) -> float:
 
 
 @torch.no_grad()
+@torch.no_grad()
+def val_loss(model, val, a) -> float:
+    tokens = val[0]
+    losses = [F.cross_entropy(model(tokens[s:s + a.batch, :-1])[0].flatten(0, 1), tokens[s:s + a.batch, 1:].flatten(),
+                              reduction="sum") for s in range(0, len(tokens), a.batch)]
+    return (torch.stack(losses).sum() / tokens[:, 1:].numel()).item()
+
+
 def evaluate(model, proc, val, a, std) -> dict:
     """Loss and geometry with the deployable model: under RAD, the control comes from the model's own projection
     at `--rad-noise`. RAD runs also log the loss when the control is pure noise (`loss_blind`: what the blocks do
@@ -451,7 +459,7 @@ def main() -> None:
     p.add_argument("--mtp-horizon", type=int, default=8, help="tokens ahead the mtp projector predicts")
     p.add_argument("--proj", choices=["mlp", "stiefel"], default="mlp")
     p.add_argument("--sra-target", type=int, default=4, help="EMA teacher's block whose output is the target")
-    p.add_argument("--sra-decay", type=float, default=0.995)
+    p.add_argument("--sra-decay", type=float, default=0.995, help="EMA decay (SRA's teacher and the gap_ema readout)")
     p.add_argument("--align-layer", type=int, default=2, help="the projector reads the residual after this block")
     p.add_argument("--align-lam", type=float, default=0.5)
     p.add_argument("--align-stop", type=int, default=0,
@@ -476,8 +484,10 @@ def main() -> None:
     model = Transformer(proc.vocab, a.d, a.layers, a.heads, a.length, a.align, a.align_layer,
                         proc.states, code, a.code_layer, a.proj, a.mtp_horizon).to(device)
     opts, peaks = build_optimizers(model, a, device)
+    # EMA weights: SRA's teacher, and for every run the `gap_ema` readout, so a gain from distilling toward the EMA
+    # can be told from the EMA's own averaging (which the cooldown also gives)
     ema = None
-    if a.align == "sra":
+    if a.align != "rad" and a.code == "none":
         ema = copy.deepcopy(model).requires_grad_(False).eval()
     # beliefs standardized per channel with fixed validation statistics (no statistics over the sequence: causal)
     flat = val[1].flatten(0, 1)
@@ -497,8 +507,10 @@ def main() -> None:
     for step in range(a.steps + 1):
         if step % a.eval_every == 0 or step == a.steps:
             row = {"step": step, "time": time.time() - t0, **evaluate(model, proc, val, a, std)}
+            if ema is not None:
+                row["gap_ema"] = val_loss(ema, val, a) - row["bayes"]
             log.append(row)
-            extra = "".join(f" {k} {row[k]:.4f}" for k in ("proj_mse", "loss_blind", "loss_teacher", "tile_perplexity",
+            extra = "".join(f" {k} {row[k]:.4f}" for k in ("gap_ema", "proj_mse", "loss_blind", "loss_teacher", "tile_perplexity",
                                                              "code_entropy") if k in row)
             print(f"{step:6d} loss {row['loss']:.4f} gap {row['gap']:.4f} r2 "
                   + " ".join(f"{r:.3f}" for r in row["r2"]) + " fc " + " ".join(f"{r:.3f}" for r in row["r2_forecast"])
