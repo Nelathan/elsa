@@ -420,7 +420,7 @@ the baseline's level (.0218 at 2400 against .0224), and @3000 it is .0079. The p
 - **`bg12-deepema`:** the same EMA-controlled comparison at depth 8, where conditioning could matter, plus
   1000-step budgets.
 
-## Privileged self-target: `bg13-srashift` (running)
+## Privileged self-target: `bg13-srashift` (done)
 
 SRA's DiT teacher sees a *cleaner* view of the same sample, which is privileged information available only in
 training. The toy's SRA teacher saw the same tokens, so it could only average. `--sra-shift k` takes the EMA's
@@ -455,3 +455,24 @@ target, and the oracle's advantage is that its target is the *current* belief, w
   against base .0126 / .0125, unshifted SRA .0120 / .0130 and the oracle .0097. That is about −9 %,
   between base and oracle, as predicted. The EMA weights agree (.0109–.0113 against .0116–.0123).
   The first teacher-free loss gain at depth 4 that survives a fair budget, though small and on few seeds.
+
+**`bg13` complete (depth 4):**
+
+| 1000-step budget | gap @1000 (live / EMA) |
+|---|---|
+| base (s1 / s2) | .0126 / .0125 (EMA .0123 / .0116) |
+| SRA 2→3 λ 2, no shift | .0120 / .0130 |
+| shift 1, λ 2 | .0111 (EMA .0110) |
+| shift 4, λ 2 (s1 / s2) | .0111 / .0119 (EMA .0113 / .0109) |
+| **shift 16, λ 2** | **.0107** (EMA .0110) |
+| shift 4, λ .5 | .0118 |
+| REPA oracle | .0097 |
+
+- 3000 steps, shift 4, λ 2 (seed 1): .0073 after the cooldown, and **.0068 on its EMA weights**, against the
+  baseline's EMA at .0073–.0078. A gain that survives both the cooldown and the EMA: the shifted target is the
+  first teacher-free force at depth 4 that does.
+- The farther the teacher looks ahead, the more it helps (shift 16 best, 1 seed), though block-2 geometry is
+  less linear-in-belief at 16 (.70): the target is the smoothed belief, not the filter.
+- **Reading:** the night's thesis holds in both directions. A self-target speeds the loss when, and only when,
+  it carries information the student lacks (here: tokens it has not read), or when depth leaves the middle
+  of the net under-trained. The size is about half the oracle's.
