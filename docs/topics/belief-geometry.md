@@ -586,3 +586,18 @@ Depth 12 at 6000 steps (twice the budget, own cooldown), base against SRA 4 → 
 speedup, not a better end-point. The baseline closes part of the gap (SRA's EMA gain shrinks from −14 % to about
 −7 %), and the baseline at 6000 sits near SRA at 3000, i.e. SRA is worth about 1.5–2× steps at this depth. If the
 gain holds at −14 %, SRA's copied state is a better solution the baseline doesn't find, which is the stronger claim.
+
+### Depth 16 results (`bg17-depth16`, 3 seeds, `--grad-checkpoint`)
+
+| depth 16 | @3000 EMA (per seed → mean) | @3000 live | @1000 EMA |
+|---|---|---|---|
+| base | .0078 .0072 .0074 → .0075 | .0081 | .0112 |
+| SRA 5 → 12 | .0064 .0062 .0068 → **.0065 (−13 %)** | .0070 (−14 %) | .0101 (−10 %) |
+
+- **The prediction (−18 %) missed:** the gain levels off between depth 12 (−14 %) and 16 (−13 %). The seeds
+  don't overlap (SRA's worst .0068 against the baseline's best .0072).
+- **The depth-16 baseline is worse than depth 12's** (.0075 against .0072 on EMA weights). Extra depth hurts at
+  the depth-4 lr. This supports the review's point that the deep baselines are under-tuned, and part of SRA's
+  gain may be repairing that. The depth-12 lr sweep has to come before any further depth claim.
+- Geometry: the same picture. The baseline climbs .13 → .92 over 15 blocks, while SRA plateaus at .83 from
+  block 5 to 11.

@@ -144,6 +144,7 @@ nanodit has both. That is my recommendation; the design is yours to veto.
 | depth 4 | about 0 (it was all EMA averaging) |
 | depth 8 | −7 % |
 | depth 12 | **−14 %** (.0062 against .0072; seeds don't overlap) |
+| depth 16 (5→12) | −13 % (.0065 against .0075): levels off, and this baseline is *worse* than depth 12's, a sign it is under-tuned |
 
 - **Why, from the geometry:** in the depth-12 baseline the belief R² climbs slowly through the blocks (.13 .21 .27
   .40 .50 .59 .72 .80 …), so no block holds the state cleanly until the last third. With SRA it is installed at
