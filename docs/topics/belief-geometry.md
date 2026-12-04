@@ -311,6 +311,12 @@ Seed 1, M 32, full-rank UsuiTrack 1e-2, λ .5: block 2 with H ∈ {1, 8, 32}; H 
 - **SRA seeds so far (`bg7-sra`):** 2→3 gap @1000 .021 / .023 / .021 against the baseline's .025 / .027 / .026, and
   @500 .033 / .032 / .030 against .037 / .033 / .035. That is consistent over 3 seeds; at 3000 it is .0070 /
   .0076 / .0077 against .0083 / .0074 / .0085. **SRA is the better loss force, MTP the faster geometry force.**
+- **`bg7-sra` complete (block 1→3 lost to an out-of-memory start; rerun in `bg9`):** SRA 2→4 gives .022 / .025 /
+  .022 @1000 and .0074 / .0077 / .0078 @3000 (3 seeds), slightly behind 2→3. EMA decay .999 is worse (.024, block 3
+  at .8 only at step 900): the target must move with the model. **λ 2 gives .0195 @1000, at the oracle's .019,
+  teacher-free** (seed 1), but ends at .0078 @3000, and block-3 R² ends lower (.85). A strong self-target speeds
+  the early phase and may hold back the late one, which suggests decaying λ, as REPA and SRA do in practice
+  (hypothesis). `bg9` runs λ 1, 2 (seeds 2 and 3) and 5.
 
 ## Depth 8: `bg8-deep` (running)
 

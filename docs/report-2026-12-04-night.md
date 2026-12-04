@@ -136,6 +136,10 @@ regresses the EMA copy's block 3 or block 4 on the same tokens:
 - At step 1000 it is about 16 % lower on every seed. At step 3000, about 9 % lower on the mean, inside the
   seed spread.
 - **SRA is the better loss force, and MTP the faster geometry force.**
+- At λ 2 (one seed), SRA reaches .0195 at step 1000, the oracle's level, teacher-free. It ends no better at
+  step 3000, though. A strong self-target helps early and may get in the way late, so a decaying λ is the
+  natural next step. λ 1, 2 and 5 with seeds are queued as `bg9`, after bg8.
+- A slower EMA (.999) is worse: the target has to move with the model.
 
 ## Running
 
