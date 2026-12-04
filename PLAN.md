@@ -32,9 +32,11 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
 
 - **`bg3-code` / `bg4-tracked` (done):** self-codes neutral (inject) to harmful (pull flattens the geometry);
   all-tracked UsuiTrack is 2× slower at d 256, so full rank stays the baseline.
-- **`bg5-self` (done): SRA from a deeper EMA block helps, teacher-free** (one seed: block-2 belief R² .59 → .81,
-  gap @1000 .025 → .021, about half the oracle's margin; the same-layer control does nothing). **`bg7-sra`
-  (running):** seeds 2–3 and variants. **`bg6-mtp` (running):** mid-depth multi-token prediction.
+- **SRA from a deeper EMA block helps, teacher-free:** 3 seeds, gap @1000 −16 % (.022 against .026), block-2
+  belief R² .59 → .81; at λ 2 it reaches the oracle's .019 @1000 (seed 1) but not at 3000. Mid-depth MTP forms
+  the geometry fastest but gains little loss. Self-codes: no.
+- **Queue:** `bg8-deep` (depth 8: does the gain grow?) → `bg9-sralam` (λ 1 / 2 / 5, seeds) → `bg10-srastop` (λ 2
+  decayed to 0 at 800 / 1500 / 3000).
 - **Lab commits:** experiment code is committed on `lab` as it stabilizes; `main` stays clean and is Daniel's.
 - **`sf5-screen` / `jobs-ext`:** the last sparse-feature runs; their numbers go into the blog's toy section.
 
