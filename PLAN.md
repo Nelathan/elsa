@@ -33,7 +33,7 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
 - **`bg3-code` / `bg4-tracked` (done):** self-codes neutral (inject) to harmful (pull flattens the geometry);
   all-tracked UsuiTrack is 2× slower at d 256, so full rank stays the baseline.
 - **SRA from a deeper EMA block helps, teacher-free:** 3 seeds, gap @1000 −16 % (.022 against .026), block-2
-  belief R² .59 → .81; at λ 2 it reaches the oracle's .019 @1000 (seed 1) but not at 3000. Mid-depth MTP forms
+  belief R² .59 → .81; at λ 2 it matches the oracle @1000 over 3 seeds (−24 %) but is back at the baseline by 3000; decay test running. Mid-depth MTP forms
   the geometry fastest but gains little loss. Self-codes: no.
 - **Queue:** `bg8-deep` (depth 8: does the gain grow?) → `bg9-sralam` (λ 1 / 2 / 5, seeds) → `bg10-srastop` (λ 2
   decayed to 0 at 800 / 1500 / 3000).

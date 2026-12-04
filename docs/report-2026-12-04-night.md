@@ -141,6 +141,22 @@ regresses the EMA copy's block 3 or block 4 on the same tokens:
   natural next step. λ 1, 2 and 5 with seeds are queued as `bg9`, after bg8.
 - A slower EMA (.999) is worse: the target has to move with the model.
 
+**The headline: at λ 2, teacher-free SRA matches the true-belief oracle at step 1000 (3 seeds).**
+
+| gap @1000 | seed 1 | seed 2 | seed 3 |
+|---|---|---|---|
+| baseline | .025 | .027 | .026 |
+| SRA 2→3, λ 2 | .0195 | .021 | .019 |
+| oracle (true beliefs) | .019 | .022 | – |
+
+- That is −24 % at step 1000, with no teacher and no labels.
+- At step 3000 the oracle keeps its margin, while SRA at λ 2 is back at the baseline and has less block-3
+  geometry.
+- My reading: a self-target is a bootstrap. It pulls block 2 toward what the EMA's block 3 already knows. That
+  helps while block 3 knows more, and becomes a drag once block 2 should outgrow it. If so, decaying λ keeps
+  both phases.
+- `bg10` tests this: λ 2 decayed to 0 by step 800, 1500 or 3000.
+
 ## Running
 
 **`bg8-deep`.** The same comparison at depth 8: baseline, SRA 3→6 (two seeds each), 3→4, 2→6, the oracle and MTP.

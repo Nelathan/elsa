@@ -324,3 +324,25 @@ Does the teacher-free gain grow with depth, as SRA's own setting (deep DiTs) sug
 before: baseline (2 seeds), SRA 3→6 (2 seeds), 3→4, 2→6, REPA oracle at block 3, MTP block 3 H 8.
 **Expected:** the oracle's and SRA's margins grow, because a deeper model has more depth for its mid layers to
 lag behind; SRA 3→6 beats 3→4 more clearly than at depth 4.
+
+## SRA weight: `bg9-sralam` (done)
+
+| SRA 2→3 | gap @500 | @1000 | @3000 | block-3 R² final |
+|---|---|---|---|---|
+| base (s1 / s2 / s3) | .037 / .033 / .035 | .025 / .027 / .026 | .0083 / .0074 / .0085 | .84 / .84 / .85 |
+| λ .5 (s1 / s2 / s3) | .033 / .032 / .030 | .021 / .023 / .021 | .0070 / .0076 / .0077 | .89 |
+| λ 1 (s1) | .031 | .020 | .0071 | .87 |
+| **λ 2 (s1 / s2 / s3)** | .031 / .029 / .029 | **.0195 / .021 / .019** | .0078 / .0077 / .0085 | .84–.85 |
+| λ 5 (s1) | .031 | .019 | .0085 | .81 |
+| block 1→3, λ .5 (s1) | .033 | .022 | .0081 | .88 |
+| REPA oracle (s1 / s2) | .030 / .030 | .019 / .022 | .0063 / .0066 | .92 |
+
+- **At λ 2, teacher-free SRA matches the true-belief oracle at step 1000 (3 seeds):** −24 % against the baseline
+  (.0198 against .026 mean), and the oracle sits at .019–.022. This is the night's headline.
+- **The late phase separates them:** at 3000 the oracle keeps −20 %, and SRA at λ ≥ 2 is back at the baseline,
+  with lower block-3 geometry. The self-target is a bootstrap: it pulls block 2 toward what the EMA's block 3
+  knows, which helps while block 3 knows more, and becomes a drag once block 2 should grow past it (hypothesis).
+  λ 1 sits in between (.020 and .0071).
+- **Block 1→3** helps early (.022) and fades by 3000; block 2 is the better site at depth 4.
+- `bg10-srastop` tests the bootstrap reading directly: λ 2 decayed linearly to 0 by step 800, 1500 or 3000.
+  **Expected:** stop 1500 keeps the early gain (.020 @1000) and ends at λ .5's level or better (≤ .0075 @3000).
