@@ -74,6 +74,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 # ---------------------------------------------------------------- processes
@@ -304,6 +305,7 @@ class Transformer(nn.Module):
         if align == "rad":
             self.inject = linear(states + 1, d, zero=True)
         self.code, self.code_layer = code, code_layer
+        self.checkpoint = False  # recompute block activations in backward (--grad-checkpoint): same math, less memory
 
     def forward(self, tokens: torch.Tensor, keep: bool = False, control=None, code_noise=None):
         """`control` (RAD only) is `(target, s)`: standardized beliefs to noise (None: the model's own projection)
@@ -312,7 +314,7 @@ class Transformer(nn.Module):
         sites = [x] if keep else None
         proj = None
         for i, blk in enumerate(self.blocks):
-            x = blk(x)
+            x = checkpoint(blk, x, use_reentrant=False) if self.checkpoint and torch.is_grad_enabled() else blk(x)
             if keep:
                 sites.append(x)
             if i + 1 == self.align_layer and self.align != "none":
@@ -452,6 +454,7 @@ def main() -> None:
                    help="UsuiTrack tracked rank; at d 256 every matrix steps in full space above ~.1 (frame.rank)")
     p.add_argument("--lr", type=float, default=3e-3, help="AdamW lr (embeddings and head, or everything)")
     p.add_argument("--batch", type=int, default=256)
+    p.add_argument("--grad-checkpoint", action="store_true", help="recompute block activations in backward (depth 16 fits 12 GB)")
     p.add_argument("--steps", type=int, default=5000)
     p.add_argument("--warmup", type=int, default=50)
     p.add_argument("--cooldown", type=float, default=0.2)
@@ -487,6 +490,7 @@ def main() -> None:
     code = Code(a.d, a.code_tiles, a.code_k, a.code_tau, a.code) if a.code != "none" else None
     model = Transformer(proc.vocab, a.d, a.layers, a.heads, a.length, a.align, a.align_layer,
                         proc.states, code, a.code_layer, a.proj, a.mtp_horizon).to(device)
+    model.checkpoint = a.grad_checkpoint
     opts, peaks = build_optimizers(model, a, device)
     # EMA weights: SRA's teacher, and for every run the `gap_ema` readout, so a gain from distilling toward the EMA
     # can be told from the EMA's own averaging (which the cooldown also gives)
