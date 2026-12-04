@@ -26,6 +26,8 @@ baseline?
   - `sra`: teacher-free (SRA, Jiang et al. 2025): the projector regresses, by REPA's cosine, the RMS-normalized
     residual of an EMA copy of the model after the deeper block `--sra-target`, on the same tokens. SRA's table:
     a deeper EMA target helps, the same layer hurts; `--sra-target` = `--align-layer` is that control.
+    `--sra-shift k` takes the teacher's state k positions later, after it has read k more tokens: privileged
+    information available only in training, as SRA's cleaner-noise teacher in a DiT (a smoothed posterior).
   - `mtp`: teacher-free, from the data alone: the projector predicts the next `--mtp-horizon` tokens by cross
     entropy. A predictive state is by definition a sufficient statistic of the future, and in this toy the
     future's distribution is linear in the joint belief, so this asks the residual at the site for exactly the
@@ -459,6 +461,8 @@ def main() -> None:
     p.add_argument("--mtp-horizon", type=int, default=8, help="tokens ahead the mtp projector predicts")
     p.add_argument("--proj", choices=["mlp", "stiefel"], default="mlp")
     p.add_argument("--sra-target", type=int, default=4, help="EMA teacher's block whose output is the target")
+    p.add_argument("--sra-shift", type=int, default=0,
+                   help="SRA target taken k positions later: the EMA has read k more tokens (SRA's cleaner-noise view)")
     p.add_argument("--sra-decay", type=float, default=0.995, help="EMA decay (SRA's teacher and the gap_ema readout)")
     p.add_argument("--align-layer", type=int, default=2, help="the projector reads the residual after this block")
     p.add_argument("--align-lam", type=float, default=0.5)
@@ -499,7 +503,7 @@ def main() -> None:
     name = "-".join([f"seed{a.seed:02d}", a.process] + (
         [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
         [f"rf{a.rank_fraction:g}"] if a.opt == "usuitrack" and a.rank_fraction != 1.0 else []) + (
-        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + (f"h{a.mtp_horizon}" if a.align == "mtp" else "") + ("-stiefel" if a.proj == "stiefel" else "") + f"-lam{a.align_lam:g}" + (f"to0at{a.align_stop}" if a.align_stop else "")]
+        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" + (f"shift{a.sra_shift}" if a.sra_shift else "") if a.align == "sra" else "") + (f"h{a.mtp_horizon}" if a.align == "mtp" else "") + ("-stiefel" if a.proj == "stiefel" else "") + f"-lam{a.align_lam:g}" + (f"to0at{a.align_stop}" if a.align_stop else "")]
         if a.align != "none" else []) + (
         [f"code{a.code}{a.code_layer}-k{a.code_k}of{a.code_tiles}-lam{a.code_lam:g}"] if a.code != "none" else []))
     a.out.mkdir(parents=True, exist_ok=True)
@@ -528,7 +532,9 @@ def main() -> None:
         elif a.align == "sra":
             with torch.no_grad():
                 teacher = rms(ema(tokens[:, :-1], keep=True)[1][a.sra_target]).float()
-            loss = loss + lam * (1 - F.cosine_similarity(proj.float(), teacher, dim=-1)).mean()
+            k = a.sra_shift  # the teacher at position t + k has read k more tokens: a smoothed, privileged view
+            student = proj.float()[:, :proj.shape[1] - k]
+            loss = loss + lam * (1 - F.cosine_similarity(student, teacher[:, k:], dim=-1)).mean()
         elif a.align == "mtp":
             loss = loss + lam * mtp_loss(proj, tokens, a.mtp_horizon)
         elif a.align == "rad":
