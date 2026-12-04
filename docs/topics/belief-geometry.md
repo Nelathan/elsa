@@ -419,3 +419,18 @@ the baseline's level (.0218 at 2400 against .0224), and @3000 it is .0079. The p
   at α = 0 is worse than the baseline (35.7 against 33.0).
 - **`bg12-deepema`:** the same EMA-controlled comparison at depth 8, where conditioning could matter, plus
   1000-step budgets.
+
+## Privileged self-target: `bg13-srashift` (running)
+
+SRA's DiT teacher sees a *cleaner* view of the same sample, which is privileged information available only in
+training. The toy's SRA teacher saw the same tokens, so it could only average. `--sra-shift k` takes the EMA's
+block-3 state at position t + k as the target for block 2 at t. It has read k more tokens, a smoothed posterior
+that knows more about the hidden state at t than any causal filter. Teacher-free, label-free.
+
+The runs are 1000-step budgets with their own cooldown, against bg11's base (.0126 / .0125) and oracle (.0097):
+shift 1, 4 and 16 at λ 2 (shift 4 on 2 seeds), shift 4 at λ .5, and one 3000-step run with the EMA readout.
+
+**Expected:** if the night's reading is right (only information speeds the loss), shift > 0 beats the base budget
+clearly (about .011). Shift 16 helps the component part most, but its target is the least predictable from t.
+If shift 4 is still at .0125, then privileged information in this form does not transfer through a feature
+target, and the oracle's advantage is that its target is the *current* belief, which the model can represent.
