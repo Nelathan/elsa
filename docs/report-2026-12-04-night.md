@@ -16,7 +16,8 @@ The SRA result looked like it matched the true-belief oracle until two controls 
 baseline's own EMA) showed it was averaging. Two variants survive the fair test, each about half the oracle's
 gain:
 - an EMA target that has **read further ahead**;
-- SRA in a **deeper** net.
+- SRA in a **deeper** net. This gain grows with depth: about 0 at 4 blocks, −7 % at 8 and −14 % at 12 (EMA
+  weights, 3 seeds each).
 
 That maps directly onto SRA's own DiT recipe, which has both a cleaner-noise teacher and depth, and says what to
 try in nanodit.
@@ -123,11 +124,23 @@ nanodit has both. That is my recommendation; the design is yours to veto.
 - Decaying SRA's λ keeps the early gain: no, the gain was the EMA's and goes with λ.
 - The rigid head helps SRA: no.
 
-## Still running
+## Done since the first draft of this report
 
-- **`bg15`:** depth 12, to see whether the gain keeps growing with depth (depth 4 about 0, depth 8 −8 %).
+**Depth 12 (`bg15`, 3 seeds): the gain grows with depth.**
+
+| SRA from a third of the way in to three quarters, gap at 3000 on EMA weights | gain |
+|---|---|
+| depth 4 | about 0 (it was all EMA averaging) |
+| depth 8 | −7 % |
+| depth 12 | **−14 %** (.0062 against .0072; seeds don't overlap) |
+
+- **Why, from the geometry:** in the depth-12 baseline the belief R² climbs slowly through the blocks (.13 .21 .27
+  .40 .50 .59 .72 .80 …), so no block holds the state cleanly until the last third. With SRA it is installed at
+  block 4 and carried as a plateau (.53 .82 .82 .81 .82 …). The middle of the network works *on* a formed state
+  instead of slowly forming it.
+- That is the handover's "contain the structure early", now measured. It is also why SRA works in deep DiTs
+  and why nanodit (24 blocks) is the right place to try it.
 
 Depth-8 budgets came in. Adding the look-ahead to the deeper target adds little (EMA .0098 against .0101),
 MTP gets about half of SRA's gain, and the oracle reaches .0091 against the baseline's .0120.
 
-This report is updated when they land.

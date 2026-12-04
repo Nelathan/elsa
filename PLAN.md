@@ -34,9 +34,9 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
   all-tracked UsuiTrack is 2× slower at d 256, so full rank stays the baseline.
 - **Overnight verdict (report: `docs/report-2026-12-04-night.md`):** a teacher-free force speeds the loss only when it
   carries information the student lacks (an EMA target that read k tokens further: −10 % at a 1000-step budget,
-  3 seeds) or when depth leaves the middle under-trained (depth 8, SRA 3→6: −11 %, 2 seeds). Plain SRA at depth 4
+  3 seeds) or when depth leaves the middle under-trained: SRA's gain on EMA weights grows with depth, about 0 / −7 % / −14 % at 4 / 8 / 12 blocks (3 seeds each). Plain SRA at depth 4
   was the EMA's averaging (fair test: base = SRA); self-codes and mid-depth MTP give geometry only.
-- **Running:** `bg12` (depth 8, EMA readout, 3000 steps) then `bg14` (depth-8 budgets: look-ahead, MTP, oracle).
+- **Queue empty** (bg1–bg15 done).
 - **Proposed for nanodit (Daniel to decide):** SRA with a lower-t EMA teacher, block 8 → 16, on the meta channels,
   EMA-evaluated baseline.
 - **Lab commits:** experiment code is committed on `lab` as it stabilizes; `main` stays clean and is Daniel's.

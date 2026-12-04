@@ -515,9 +515,28 @@ night's firmest teacher-free gain, and it is the one SRA's paper relies on: dept
 - MTP gains about half of SRA's at depth 8 (−5 % live, −6 % EMA).
 - The oracle's margin grows with depth: −22 % at depth 4, −24 % at depth 8 (EMA −21 %).
 
-## Depth 12: `bg15-depth12` (running)
+## Depth 12: `bg15-depth12` (done)
 
 Does the teacher-free gain keep growing with depth (depth 4: about 0, depth 8: −8 %)? 12 blocks, SRA 4 → 9 (a third
 to three quarters, as SRA's B config 3 → 8 of 12), 1000-step budgets (2 seeds, plus the oracle at block 4), and
 3000 steps (3 seeds) with the EMA readout. **Expected:** the gain grows to about −12 % at 3000 on EMA weights, and
 the baseline's mid-depth geometry is weaker still.
+
+**Result:**
+
+| depth 12 | @3000 live (per seed, mean) | @3000 EMA (per seed, mean) | 1000-step budget live (EMA) |
+|---|---|---|---|
+| base | .0076 .0074 .0082 → .0077 | .0071 .0071 .0075 → .0072 | .0119 / .0112 → .0116 (.0106) |
+| SRA 4→9, λ .5 | .0067 .0066 .0070 → **.0068 (−12 %)** | .0060 .0063 .0062 → **.0062 (−14 %)** | .0107 / .0107 → .0107 (.0100) |
+| REPA oracle, block 4 | – | – | .0089 (.0086), 1 seed |
+
+**The teacher-free gain grows with depth** (3000 steps, EMA weights, 3 seeds each): depth 4 about 0, depth 8
+−7 %, depth 12 −14 %. The seeds don't overlap at 12 either (SRA's worst .0063, the baseline's best .0071).
+The prediction (−12 %) held. The 1000-step budget gain stays at about −8 % across depths: depth pays later in
+training.
+
+**The geometry tells why.** The baseline's belief R² climbs slowly through depth (.13 .21 .27 .40 .50 .59 .72 .80
+.86 .90 .92 .78): no block holds the belief state cleanly until the last third. SRA installs it at block 4 and
+carries it as a plateau (.53 .82 .82 .81 .82 .82 .85 .89 .92 .77): the middle of the net works *on* a formed
+state instead of slowly forming it. That is the "contain the structure early" picture from the handover,
+measured.
