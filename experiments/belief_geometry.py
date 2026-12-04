@@ -454,6 +454,8 @@ def main() -> None:
     p.add_argument("--sra-decay", type=float, default=0.995)
     p.add_argument("--align-layer", type=int, default=2, help="the projector reads the residual after this block")
     p.add_argument("--align-lam", type=float, default=0.5)
+    p.add_argument("--align-stop", type=int, default=0,
+                   help="decay the alignment weight linearly to 0 at this step (0: constant; HASTE stops REPA early)")
     p.add_argument("--rad-noise", type=float, default=0.3, help="control noise at evaluation (RAD's beta_inf role)")
     p.add_argument("--horizon", type=int, default=8, help="tokens ahead in the forecast R²")
     p.add_argument("--code", choices=["none", "pull", "inject", "both"], default="none")
@@ -487,7 +489,7 @@ def main() -> None:
     name = "-".join([f"seed{a.seed:02d}", a.process] + (
         [f"m{a.components}"] if a.process == "mixture" else []) + [a.opt, f"d{a.d}"] + (
         [f"rf{a.rank_fraction:g}"] if a.opt == "usuitrack" and a.rank_fraction != 1.0 else []) + (
-        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + (f"h{a.mtp_horizon}" if a.align == "mtp" else "") + ("-stiefel" if a.proj == "stiefel" else "") + f"-lam{a.align_lam:g}"]
+        [f"{a.align}{a.align_layer}" + (f"to{a.sra_target}" if a.align == "sra" else "") + (f"h{a.mtp_horizon}" if a.align == "mtp" else "") + ("-stiefel" if a.proj == "stiefel" else "") + f"-lam{a.align_lam:g}" + (f"to0at{a.align_stop}" if a.align_stop else "")]
         if a.align != "none" else []) + (
         [f"code{a.code}{a.code_layer}-k{a.code_k}of{a.code_tiles}-lam{a.code_lam:g}"] if a.code != "none" else []))
     a.out.mkdir(parents=True, exist_ok=True)
@@ -508,17 +510,18 @@ def main() -> None:
         s = torch.rand(a.batch, device=device)
         logits, _, proj = model(tokens[:, :-1], control=(target, s) if a.align == "rad" else None, code_noise=s)
         loss = F.cross_entropy(logits.flatten(0, 1), tokens[:, 1:].flatten())
+        lam = a.align_lam * (max(0.0, 1 - step / a.align_stop) if a.align_stop else 1.0)
         if a.align == "repa":
-            loss = loss + a.align_lam * (proj.float() - target).square().mean()
+            loss = loss + lam * (proj.float() - target).square().mean()
         elif a.align == "sra":
             with torch.no_grad():
                 teacher = rms(ema(tokens[:, :-1], keep=True)[1][a.sra_target]).float()
-            loss = loss + a.align_lam * (1 - F.cosine_similarity(proj.float(), teacher, dim=-1)).mean()
+            loss = loss + lam * (1 - F.cosine_similarity(proj.float(), teacher, dim=-1)).mean()
         elif a.align == "mtp":
-            loss = loss + a.align_lam * mtp_loss(proj, tokens, a.mtp_horizon)
+            loss = loss + lam * mtp_loss(proj, tokens, a.mtp_horizon)
         elif a.align == "rad":
             w = (1 - s).square() / ((1 - s).square() + s.square())
-            loss = loss + a.align_lam * (w[:, None, None] * (proj.float() - target).square()).mean()
+            loss = loss + lam * (w[:, None, None] * (proj.float() - target).square()).mean()
         if model.code is not None:
             loss = loss + model.code.tile_loss
             if model.code.pull is not None:
