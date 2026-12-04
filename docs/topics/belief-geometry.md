@@ -540,3 +540,13 @@ training.
 carries it as a plateau (.53 .82 .82 .81 .82 .82 .85 .89 .92 .77): the middle of the net works *on* a formed
 state instead of slowly forming it. That is the "contain the structure early" picture from the handover,
 measured.
+
+## Depth 16 and the depth-12 site sweep: `bg17-depth16`, `bg16-sites` (running, sequential)
+
+- Depth 16 (2 seeds): base against SRA 5 → 12. **Expected:** the gain keeps growing, to about −18 % on EMA
+  weights.
+- Depth 12 sites (2 seeds each, all λ .5), against 4 → 9: 2 → 9 (an earlier student), 6 → 9 (a later student),
+  4 → 11 (a deeper teacher), 4 → 6 (a shallow teacher). **Expected:** the gain tracks the teacher's depth more
+  than the student's site (SRA's table: depth carries it). 4 → 6 is the weakest, and 4 → 11 is about equal to
+  4 → 9, because the last blocks fold the belief into a forecast. This sweep tells nanodit where to put the
+  student and the teacher.
