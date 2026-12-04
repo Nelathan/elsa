@@ -36,6 +36,8 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
   carries information the student lacks (an EMA target that read k tokens further: −10 % at a 1000-step budget,
   3 seeds) or when depth leaves the middle under-trained: SRA's gain on EMA weights grows with depth, about 0 / −7 % / −14 % at 4 / 8 / 12 blocks (3 seeds each). Plain SRA at depth 4
   was the EMA's averaging (fair test: base = SRA); self-codes and mid-depth MTP give geometry only.
+- **SRA is a comparison arm, not the project:** it is distillation from an EMA teacher. The ELSA arms (Next 2) are still
+  unrun in the toy, and the deep baselines are not yet retuned (review 2026-12-04).
 - **Running:** `bg17-depth16` (base against SRA 5 → 12, 3 seeds, `--grad-checkpoint`). The depth-12 site sweep
   (`bg16`) is done: the teacher must sit in the last quarter (SRA copies its state down); the student can sit a third to a half in.
 - **Proposed for nanodit (Daniel to decide):** SRA with a lower-t EMA teacher, block 8 → 18, on the meta channels,

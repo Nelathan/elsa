@@ -19,7 +19,17 @@ gain:
 - SRA in a **deeper** net. This gain grows with depth: about 0 at 4 blocks, −7 % at 8 and −14 % at 12 (EMA
   weights, 3 seeds each).
 
-That maps directly onto SRA's own DiT recipe, which has both a cleaner-noise teacher and depth, and says what to
+**Caveats from an independent review (2026-12-04):**
+- **The deep baselines reuse depth 4's tuned lr,** so part of the depth gain may be repairing an under-tuned
+  deep baseline. A depth-12 lr sweep and the 6000-step run (`bg18`) decide this.
+- **The 1000-step budget gain is flat** at about −8 % across depths. "Grows with depth" holds only at the
+  3000-step end-point.
+- **The site sweep has 2 seeds,** and "copies the state down" is read from R² profiles, not from an
+  intervention.
+- **SRA is distillation from an EMA teacher, not ELSA's self-organizing force.** The handover parked it as
+  consolidating structure rather than creating it, and that still stands.
+
+With those caveats, it maps onto SRA's own DiT recipe, which has both a cleaner-noise teacher and depth, and says what to
 try in nanodit.
 
 ## The test bed
