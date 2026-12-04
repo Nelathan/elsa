@@ -141,7 +141,7 @@ regresses the EMA copy's block 3 or block 4 on the same tokens:
   natural next step. λ 1, 2 and 5 with seeds are queued as `bg9`, after bg8.
 - A slower EMA (.999) is worse: the target has to move with the model.
 
-**The headline: at λ 2, teacher-free SRA matches the true-belief oracle at step 1000 (3 seeds).**
+**At λ 2, teacher-free SRA matches the true-belief oracle at step 1000 (3 seeds).** (Read with the correction below.)
 
 | gap @1000 | seed 1 | seed 2 | seed 3 |
 |---|---|---|---|
@@ -156,6 +156,30 @@ regresses the EMA copy's block 3 or block 4 on the same tokens:
   helps while block 3 knows more, and becomes a drag once block 2 should outgrow it. If so, decaying λ keeps
   both phases.
 - `bg10` tests this: λ 2 decayed to 0 by step 800, 1500 or 3000.
+
+**Then a correction: the learning-rate cooldown hides, or explains, most of SRA's gain.** All runs hold the lr
+constant and then cool it down linearly over the last 20 %. The gap plateaus during the constant phase, and the
+cooldown cuts it about 3× for every arm:
+
+| mean gap over seeds | before cooldown (step 2400) | after cooldown (step 3000) |
+|---|---|---|
+| baseline | .0224 | .0081 |
+| oracle (true beliefs) | .0172 | .0064 (keeps −20 %) |
+| SRA 2→3, λ 2 | **.0159** (−29 %, below the oracle) | .0080 (nothing left) |
+| SRA 2→3, λ .5 | .0186 | .0074 |
+| SRA same layer (2→2, control) | .0203 | .0079 |
+| λ 2 decayed to 0 by step 1500 | .0218 (gain gone with λ) | .0079 |
+
+- **New hypothesis:** SRA mostly imports the EMA's averaging. Distilling toward the EMA model gives a
+  lower-noise solution while the lr is high. The cooldown does the same, so the two don't stack.
+  - The same-layer control gaining too fits this.
+  - So does the gain vanishing when λ decays.
+  - The oracle brings information, so its gain survives.
+- **Running now (`bg11`):**
+  - every run logs the loss of its own EMA weights; if the baseline's EMA already sits near .016, the gain is
+    the EMA's;
+  - 1000-step budgets with their own cooldown, the honest convergence-speed test.
+- The geometry gains stand regardless: SRA's block 2 holds .80 belief R² against .59.
 
 ## Running
 

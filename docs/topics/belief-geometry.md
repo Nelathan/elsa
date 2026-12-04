@@ -346,3 +346,39 @@ lag behind; SRA 3→6 beats 3→4 more clearly than at depth 4.
 - **Block 1→3** helps early (.022) and fades by 3000; block 2 is the better site at depth 4.
 - `bg10-srastop` tests the bootstrap reading directly: λ 2 decayed linearly to 0 by step 800, 1500 or 3000.
   **Expected:** stop 1500 keeps the early gain (.020 @1000) and ends at λ .5's level or better (≤ .0075 @3000).
+
+## Decay test `bg10-srastop`, and the cooldown confound (important)
+
+**Decay (3 seeds at stop 1500):** decaying λ 2 to 0 does not keep the gain. Once λ is small the gap climbs back to
+the baseline's level (.0218 at 2400 against .0224), and @3000 it is .0079. The prediction failed.
+
+**The confound.** Every run uses a constant learning rate, then a linear cooldown over the last 20 % (from step
+2400). The gap plateaus during the constant phase, and the cooldown cuts it about 3× for every arm. Comparing at
+3000 therefore measures what survives the cooldown, and comparing at 1000 measures the noisy plateau.
+`experiments/gap_table.py` (mean over seeds; 1800–2400 averaged over the 3 evals ending there):
+
+| arm | n | @1000 | @2400 (end of constant lr) | @3000 (after cooldown) |
+|---|---|---|---|---|
+| base | 3 | .0260 | .0224 | .0081 |
+| REPA oracle | 2 | .0205 | .0172 | .0064 |
+| SRA 2→2 (control) | 1 | .0237 | .0203 | .0079 |
+| SRA 2→3, λ .5 | 3 | .0219 | .0186 | .0074 |
+| SRA 2→3, λ 2 | 3 | .0198 | **.0159** | .0080 |
+| SRA 2→3, λ 2 → 0 by 1500 | 3 | .0214 | .0218 | .0079 |
+| MTP block 2, H 8 | 1 | .0235 | .0211 | .0078 |
+| depth 8: base | 2 | .0258 | .0224 | .0078 |
+| depth 8: SRA 3→6 | 1 | .0209 | .0192 | .0072 |
+| depth 8: REPA oracle | 1 | .0189 | .0182 | .0061 |
+
+- On the plateau, SRA λ 2 sits 29 % below the baseline, below even the oracle. After the cooldown nothing is
+  left. The oracle keeps a 20 % margin through the cooldown.
+- **Hypothesis: SRA's gain here is mostly the EMA's averaging.** Distilling toward the EMA model's features
+  imports the EMA's lower-noise solution while the lr is high. The cooldown reduces the same noise, so the two
+  do not stack. The same-layer control 2→2 also gains on the plateau (.0203), which fits: it carries no deeper
+  information, only the average. The oracle carries information, so it stacks.
+- **What it means for the question:** "convergence speed on the strongest baseline" must include the lr
+  schedule. With a cooldown, the teacher-free gain so far is at most a few percent at 3000 (λ .5: .0074 against
+  .0081, inside 2σ of 3 seeds), while the oracle's is real.
+- **`bg11-emactl` (running):** logs `gap_ema`, the baseline's own EMA weights' loss. If the base EMA sits near
+  .016 on the plateau, the SRA gain is the EMA's. Also budget runs: 1000 steps with their own cooldown, base
+  against SRA λ 2 and the oracle. That is the honest convergence-speed test.
