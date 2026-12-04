@@ -476,3 +476,15 @@ target, and the oracle's advantage is that its target is the *current* belief, w
 - **Reading:** the night's thesis holds in both directions. A self-target speeds the loss when, and only when,
   it carries information the student lacks (here: tokens it has not read), or when depth leaves the middle
   of the net under-trained. The size is about half the oracle's.
+
+## Fair-test budgets, seeds (`bg12-deepema` budgets, `bg14-budgets` depth 4; depth-8 jobs re-queued one at a time, 5.6 GB each)
+
+| 1000-step budget | gap per seed (EMA) | mean |
+|---|---|---|
+| depth 4 base | .0126 (.0123) / .0125 (.0116) / .0123 (.0115) | .0125 (.0118) |
+| depth 4 shift 1, λ 2 | .0111 (.0110) / .0117 (.0109) / .0114 (.0108) | .0114 (.0109) |
+| depth 4 shift 4, λ 2 | .0111 (.0113) / .0119 (.0109) / .0108 (.0102) | .0113 (.0108) |
+| depth 8 base | .0116 (.0111) / .0124 (.0108) | .0120 (.0110) |
+| depth 8 SRA 3→6, λ .5 | .0105 (.0104) / .0108 (.0097) | .0107 (.0101) |
+
+Both survivors are about −10 % live and −8 % on EMA weights, about half the oracle's −22 %.
