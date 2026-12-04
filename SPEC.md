@@ -65,16 +65,9 @@ because neural representations evolve continuously).
 - **`polar_sum` (default)** — rank-1 anchored spherical polar pull:
   $$y_j \leftarrow (1 - \alpha)\,y_j + \alpha\,\frac{s_j}{\bar{n}}, \qquad
   c_{j,+} = \frac{\rho\, c_j + y_j}{\|\rho\, c_j + y_j\|_2}, \qquad \bar{n} = \frac{N_{\text{step}}}{K},\ \rho = 1.$$
-  Empty clusters ($n_j = 0$) decay $y_j \to 0$ and, without push, hold steady at $c_j$. The
+  Empty clusters ($n_j = 0$) decay $y_j \to 0$ and hold steady at $c_j$. The
   anchor $\rho$ scales each cluster's angular step by $1/(\rho + R_j)$ instead
   of $1/R_j$, damping noisy/dispersed clusters without slowing tight ones.
-  With `push` $\gamma > 0$, a log-energy repulsion between the bank's centroids
-  joins the polar argument,
-  $c_{j,+} \propto \rho\, c_j + y_j + \gamma\, P_{c_j}\, \frac{1}{K-1}\sum_{i \ne j} \frac{c_j - c_i}{\|c_j - c_i\|^2 + \epsilon}$
-  with $P_{c_j}$ the projection off $c_j$ and $\epsilon = 10^{-2}$. A pair's force
-  $d / (d^2 + \epsilon)$ peaks at $d = \sqrt{\epsilon}$ and vanishes as $d \to 0$, so it
-  separates close centroids but barely moves the two halves of a fresh split. An empty
-  cluster moves under the push alone. The default $\gamma = 0$ has no repulsion.
 - **`emeans_fixed`** — fixed-$\alpha$ spherical e-means (control):
   $N_j \leftarrow (1-\alpha)N_j + \alpha n_j$,
   $m_j \leftarrow m_j + \frac{\alpha n_j}{N_j}(\bar{x}_j - m_j)$,

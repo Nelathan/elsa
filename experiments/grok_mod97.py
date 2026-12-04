@@ -166,13 +166,13 @@ def geometry_report(model, probes: dict[str, torch.Tensor], elsa: Elsa | None, g
     return out
 
 
-def attach(model: ArithmeticTransformer, site: str, k: int, revival: str, alpha: float, push: float, conscience: float,
+def attach(model: ArithmeticTransformer, site: str, k: int, revival: str, alpha: float, conscience: float,
            device) -> Elsa:
     banks: dict[str, ElsaBank] = {}
     for i, block in enumerate(model.blocks):
         owner = block if site == "mlp" else block.self_attn
         dim = block.ffn.input.out_features if site == "mlp" else block.self_attn.n_heads * (block.pos + 1)
-        banks[f"blocks.{i}.{site}"] = owner.bank = ElsaBank(dim, k, device=device, alpha=alpha, push=push,
+        banks[f"blocks.{i}.{site}"] = owner.bank = ElsaBank(dim, k, device=device, alpha=alpha,
                                                             conscience=conscience, revival=revival, seed=i)
     return Elsa(banks, diagnostics=True)
 
@@ -293,7 +293,6 @@ def main() -> None:
     p.add_argument("--elsa-norm", choices=["l2", "std"], default="l2",
                    help="std: ELSA sees channels divided by their running std (removes the one-channel shortcut)")
     p.add_argument("--revival", default="none")
-    p.add_argument("--push", type=float, default=0.0, help="repulsion between a bank's centroids (ElsaBank push)")
     p.add_argument("--period", type=int, default=1, help="ELSA taps every P-th step only")
     p.add_argument("--conscience", type=float, default=0.0, help="ElsaBank conscience: assignment bias beta log usage ratio")
     p.add_argument("--ease-out", type=int, default=0, help="schedule A: ELSA fades to 0 by this step")
@@ -321,7 +320,7 @@ def main() -> None:
     optimizers, peak_lrs = build_optimizers(model, a, device)
     cfg = ExperimentConfig(seed=a.seed, treatment="baseline", weight_decay=a.wd, max_steps=a.max_steps)
     batches = BatchStream(data.train, device, cfg.batch_seed)
-    elsa = attach(model, a.site, a.k, a.revival, a.alpha, a.push, a.conscience, device) if a.site != "none" else None
+    elsa = attach(model, a.site, a.k, a.revival, a.alpha, a.conscience, device) if a.site != "none" else None
     frozen = {n: b.centroids.clone() for n, b in elsa.banks.items()} if a.freeze_centroids else None
     if a.elsa_norm == "std":
         for b in elsa.banks.values():

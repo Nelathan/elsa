@@ -2,46 +2,25 @@
 
 # ELSA — E-means Local Spherical Alignment
 
-$O(NK)$ spherical activation clustering regularizer replacing ANNA's $O(N^2)$
-within-batch cosine $k$-NN with persistent spherical centroids updated by a
-rank-1 anchored polar pull integrator.
+$O(NK)$ spherical activation clustering regularizer and research sandbox for teacher-free representation geometry.
 
-## Why
+> **Read the story so far:** [Trying to Build REPA Without a Teacher: What Worked, What Broke, and Why](docs/blog/structure-from-scratch.md) — what happened when we put ELSA on `mod 97`, a superposition toy, a belief-geometry transformer, and `nanodit`, why UsuiTrack ate our AdamW speedup, and where the research goes next.
 
-ELSA rewards a network for reusing a small set of activation patterns. This is
-the structured, compressible organization that Sheppard et al.'s *unified
-factored organizer* (UFO) obtains with a second compressing network, but here
-it comes from a direct pull toward $K$ persistent centroids instead.
+## Status
 
-- **Structure:** on `mod 97` grokking, validation accuracy is `+46.9pp` at step
-  1600 and reaches 95% 200 steps earlier. In an LFM3-1.7B finetune, the
-  optimizer's tracked subspace captures `+0.9pp` more of the gradient
-  (UsuiTrack's `grad_capture_probe`, 1k steps).
-- **Residual writers only:** ELSA attaches to the inputs of the layers that
-  write into the residual stream. It never touches the accumulated stream
-  itself; pulling there destabilizes training.
-- **Cheap:** on LFM3-1.7B (48 writer sites, $K=64$, batch $16 \times 1024$), an
-  active ELSA step adds `+23 MB` of peak transient VRAM and `0.2 s` to a
-  `3.0 s` step, about 0.6% over training at `P=10`. Unbiased bf16 stochastic
-  rounding keeps a small $\lambda$ effective, so running every step at lower
-  $\lambda$ is an option.
-- **Untested on pretraining.** The evidence so far is grokking and finetuning.
+ELSA replaces ANNA's $O(N^2)$ within-batch cosine $k$-NN with persistent spherical centroids updated by a rank-1 anchored polar pull integrator (with optional DeSieno conscience bias).
+
+**Honest scorecard:**
+- **What works cleanly:** the implementation—zero extra activation VRAM, checkpointing-safe, `torch.compile(fullgraph=True)` clean, exact gradient accumulation, and ~0.6% step time / +23 MB transient VRAM on LFM3-1.7B (`P=10`).
+- **What we learned (retracting the early grokking headline):** ELSA's ~3× `mod 97` grokking speedup under AdamW is matched by frozen random centroids (dynamics, not learned structure), and [UsuiTrack](https://github.com/Nelathan/usuitrack) groks 30× faster on its own with ELSA neutral. On a 240M DiT (`nanodit`), pulling every step collapsed writer activations (`mean_cos` 0.97) and hurt fine detail.
+- **Active direction:** testing teacher-free geometric forces that actually help on top of a strong UsuiTrack baseline—top-$k$ superposition instead of 1-sparse, activation-level dispersion (never centroid repulsion), internal Harmax / Lorentz hyperbolic prototypes, and annealed codebook scaffolding.
 
 ## Properties
 
-- **Zero extra activation VRAM & checkpointing-safe:** forward is identity; the
-  analytic gradient and cluster statistics run once per micro-batch in backward
-  on the already-recomputed input `x`.
-- **Exact gradient accumulation:** centroids stay frozen across micro-batches,
-  autograd accumulates cluster sums/counts into storage-free leaves, and
-  `elsa.step()` performs one update per optimizer step.
-- **`torch.compile(fullgraph=True)` clean:** the backward is one opaque custom
-  op (`elsa::tap_grad`) whose in-place gradient update is declared to
-  functionalization; no lazy allocation, no host syncs, and in-place device
-  `scale` updates so changing $\lambda(t)$ never triggers a recompile.
-- **Standalone:** depends only on PyTorch (the CUDA kernels use the Triton that
-  ships with it); compatible with standard autograd, `AdamW`, `UsuiTrack`, and
-  `Molegrad`.
+- **Zero extra activation VRAM & checkpointing-safe:** forward is identity; the analytic gradient and cluster statistics run once per micro-batch in backward on the already-recomputed input `x`.
+- **Exact gradient accumulation:** centroids stay frozen across micro-batches, autograd accumulates cluster sums/counts into storage-free leaves, and `elsa.step()` performs one update per optimizer step.
+- **`torch.compile(fullgraph=True)` clean:** the backward is one opaque custom op (`elsa::tap_grad`) whose in-place gradient update is declared to functionalization; no lazy allocation, no host syncs, and in-place device `scale` updates so changing $\lambda(t)$ never triggers a recompile.
+- **Standalone:** depends only on PyTorch (the CUDA kernels use the Triton that ships with it); compatible with standard autograd, `AdamW`, `UsuiTrack`, and `Molegrad`.
 
 ## Usage
 
@@ -56,6 +35,7 @@ elsa = Elsa.attach(
     k=64,
     lam=0.0,
     accum_steps=grad_accum,
+    conscience=0.0,  # optional DeSieno usage bias for continuous dead-centroid revival
     revival="none",  # or "cost_axis_split" for Zipf-heavy / large-K streams
     diagnostics=True,
 )

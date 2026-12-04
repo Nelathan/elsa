@@ -159,30 +159,6 @@ def test_cost_axis_revival_recovers_dead_centroids(engine):
     assert total_rev >= 2.0
 
 
-def _twin_cos_after_training(push: float) -> float:
-    """Cosine between two centroids that start 0.05 apart inside one of three tight clusters."""
-    torch.manual_seed(0)
-    d = 16
-    centers = torch.nn.functional.normalize(torch.randn(3, d), dim=-1)
-    bank = ElsaBank(d, 4, alpha=0.2, push=push, seed=0)
-    twin = torch.nn.functional.normalize(centers[0] + 0.05 * torch.randn(d), dim=-1)
-    bank.centroids[:] = torch.cat([centers, twin[None]])
-    for _ in range(50):
-        idx = torch.randint(0, 3, (384,))
-        x = (centers[idx] + 0.05 * torch.randn(384, d)).requires_grad_(True)
-        bank.set_scale(0.0)
-        bank.tap(x).sum().backward()
-        bank.step()
-    c = bank.centroids
-    assert torch.allclose(c.norm(dim=-1), torch.ones(4), atol=1e-5)
-    return (c[0] @ c[3]).item()
-
-
-def test_push_separates_coincident_centroids_sharing_a_cluster():
-    # Without push the twins only split the cluster's spread between them (cos ~0.8); with push they are driven apart.
-    assert _twin_cos_after_training(0.5) < _twin_cos_after_training(0.0) - 0.5
-
-
 def _dead_usage_ratio_after_training(conscience: float) -> float:
     """Usage of a centroid that starts orthogonal to three tight clusters, relative to the bank's mean usage."""
     torch.manual_seed(0)

@@ -30,8 +30,6 @@ _SPLIT_GAIN = 2.0 / math.pi
 _NORM_EPS = 1e-5
 # Conscience: usage ratios are floored here before the log, bounding the bias at conscience * log(1e6).
 _CONSCIENCE_FLOOR = 1e-6
-# Softening of the centroid repulsion: a pair's force d / (d^2 + eps) peaks at 1 / (2 sqrt(eps)) at d = sqrt(eps).
-_PUSH_EPS = 1e-2
 
 
 def _anchor(shape: tuple[int, ...], device: torch.device, dtype: torch.dtype = torch.float32) -> Tensor:
@@ -59,21 +57,6 @@ def _add_grad(grad_y: Tensor, g_x: Tensor) -> Tensor:
         bits = (total.view(torch.int32) + noise).bitwise_and_(-65536)
         return bits.view(torch.float32).to(torch.bfloat16)
     return grad_y + g_x.to(grad_y.dtype)
-
-
-def centroid_push(c: Tensor) -> Tensor:
-    """Log-energy repulsion between unit centroids, in each centroid's tangent plane.
-
-    `F_i = mean_{j != i} (c_i - c_j) / (||c_i - c_j||^2 + eps)`, assembled from the `[K, K]` weights with two
-    matmul-sized ops instead of a `[K, K, d]` difference tensor, then projected off `c_i`."""
-    k = c.shape[0]
-    if k < 2:
-        return torch.zeros_like(c)
-    cos = c @ c.T
-    w = 1.0 / ((2.0 - 2.0 * cos).clamp_min(0.0) + _PUSH_EPS)
-    w.fill_diagonal_(0.0)
-    force = (w.sum(dim=1, keepdim=True) * c - w @ c) / (k - 1)
-    return force - (force * c).sum(dim=-1, keepdim=True) * c
 
 
 def center_l2(x: Tensor, eps: float = _NORM_EPS) -> Tensor:
@@ -268,7 +251,6 @@ class ElsaBank:
         engine: str = "polar_sum",
         alpha: float = 0.05,
         rho: float = 1.0,
-        push: float = 0.0,
         conscience: float = 0.0,
         revival: str = "none",
         revival_every: int = 5,
@@ -284,8 +266,6 @@ class ElsaBank:
             raise ValueError(f"alpha must be in (0, 1], got {alpha}")
         if rho < 0.0:
             raise ValueError(f"rho must be >= 0, got {rho}")
-        if push < 0.0 or (push > 0.0 and engine != "polar_sum"):
-            raise ValueError(f"push must be >= 0 and needs engine 'polar_sum', got push={push} with {engine!r}")
         if conscience < 0.0:
             raise ValueError(f"conscience must be >= 0, got {conscience}")
 
@@ -295,7 +275,6 @@ class ElsaBank:
         self.engine = engine
         self.alpha = float(alpha)
         self.rho = float(rho)
-        self.push = float(push)
         self.conscience = float(conscience)
         self.revival = revival
         self.revival_every = max(1, int(revival_every))
@@ -394,8 +373,6 @@ class ElsaBank:
             self.moment.mul_(decay).add_(sums / mean_count, alpha=alpha)
             self.usage.copy_(new_usage)
             target = self.rho * self.centroids + self.moment
-            if self.push > 0.0:
-                target = target + self.push * centroid_push(self.centroids)
             self.centroids.copy_(F.normalize(target, p=2, dim=-1, eps=1e-8))
         else:
             # Standard fixed-alpha spherical e-means (control engine).
