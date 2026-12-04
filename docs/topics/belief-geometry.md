@@ -579,3 +579,10 @@ arm.
 - **For nanodit (24 blocks):** student at 8–12, teacher at about 18 (three quarters), not 16. A teacher at half
   depth (the 4 → 6 analogue) buys nothing.
 
+
+## Is the depth gain a speedup or an end-point? `bg18-long12` (queued after depth 16)
+
+Depth 12 at 6000 steps (twice the budget, own cooldown), base against SRA 4 → 9, 2 seeds. **Expected:** a
+speedup, not a better end-point. The baseline closes part of the gap (SRA's EMA gain shrinks from −14 % to about
+−7 %), and the baseline at 6000 sits near SRA at 3000, i.e. SRA is worth about 1.5–2× steps at this depth. If the
+gain holds at −14 %, SRA's copied state is a better solution the baseline doesn't find, which is the stronger claim.
