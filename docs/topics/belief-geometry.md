@@ -318,7 +318,7 @@ Seed 1, M 32, full-rank UsuiTrack 1e-2, λ .5: block 2 with H ∈ {1, 8, 32}; H 
   the early phase and may hold back the late one, which suggests decaying λ, as REPA and SRA do in practice
   (hypothesis). `bg9` runs λ 1, 2 (seeds 2 and 3) and 5.
 
-## Depth 8: `bg8-deep` (running)
+## Depth 8: `bg8-deep` (done; EMA-controlled repeat in `bg12-deepema`)
 
 Does the teacher-free gain grow with depth, as SRA's own setting (deep DiTs) suggests? 8 blocks, otherwise as
 before: baseline (2 seeds), SRA 3→6 (2 seeds), 3→4, 2→6, REPA oracle at block 3, MTP block 3 H 8.
@@ -434,3 +434,24 @@ shift 1, 4 and 16 at λ 2 (shift 4 on 2 seeds), shift 4 at λ .5, and one 3000-s
 clearly (about .011). Shift 16 helps the component part most, but its target is the least predictable from t.
 If shift 4 is still at .0125, then privileged information in this form does not transfer through a feature
 target, and the oracle's advantage is that its target is the *current* belief, which the model can represent.
+
+## Depth 8 results (`bg8-deep`, complete) and first privileged-target budgets
+
+| depth 8 | n | @1000 | @2400 (constant lr) | @3000 (after cooldown) | belief R² final, sites 1–8 |
+|---|---|---|---|---|---|
+| base | 2 | .0258 | .0224 | .0078 ± .0002 | .13 .25 .40 .58 .74 .84 .91 .75 |
+| SRA 3→6, λ .5 | 2 | .0222 | .0190 | **.0070 ± .0001** | .14 .45 .80 .80 .80 .84 .91 .75 |
+| SRA 2→6 | 1 | .0220 | .0197 | .0071 | .40 .78 .77 .77 .78 .84 .91 .75 |
+| SRA 3→4 | 1 | .0231 | .0211 | .0074 | .13 .27 .54 .54 .69 .82 .91 .74 |
+| MTP block 3, H 8 | 1 | .0224 | .0210 | **.0068** | .14 .50 .84 .85 .86 .88 .91 .76 |
+| REPA oracle, block 3 | 1 | .0189 | .0182 | .0061 | .35 .67 .91 .91 .91 .91 .92 .77 |
+
+- **At depth 8 the teacher-free gains survive the cooldown** (−10 % for SRA 3→6 on 2 tight seeds, −13 % for MTP
+  on 1 seed; the oracle −22 %), unlike depth 4 where they vanished. This fits the conditioning reading: in a
+  deeper net the middle blocks are slow to form the geometry (base block-3 R² .40 at the end), and a mid-depth
+  force fixes that. A deeper target is better (3→6 over 3→4), as in SRA's table. `bg12` checks the EMA and
+  1000-step budgets.
+- **Privileged target, 1000-step budgets (depth 4):** shift 1 gives .0111, and shift 4 gives .0111 / .0119,
+  against base .0126 / .0125, unshifted SRA .0120 / .0130 and the oracle .0097. That is about −9 %,
+  between base and oracle, as predicted. The EMA weights agree (.0109–.0113 against .0116–.0123).
+  The first teacher-free loss gain at depth 4 that survives a fair budget, though small and on few seeds.
