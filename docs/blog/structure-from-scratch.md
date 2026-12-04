@@ -10,12 +10,12 @@ What followed was a week of microscopes, killed hypotheses, and four surprisingl
 
 ## 1. The First Reality Check: Black Holes vs. Solar Systems
 
-Our first real test was a 240M-parameter DiT (`nanodit`) with ELSA pulling every step on every writer input. After ~2k steps (0.3% of a full run) we stopped it:
-- Writer activations collapsed onto their centroids (`mean_cos` 0.97), with effective $K \approx 34$ of 64.
+Our first real test was a 240M-parameter DiT (`nanodit`) with ELSA pulling every step on every writer input. After ~2k steps (0.3% of a full run) we stopped it because the pull was too strong:
+- Writer activations tightened sharply onto their centroids (`mean_cos` 0.97), with effective $K \approx 34$ of 64 (not codebook collapse—touching the residual stream directly collapses, which is why ELSA stays on writers—just over-compression at too high a $\lambda$).
 - Loss was `+0.02` worse than baseline.
 - Yet generated samples *didn't break*: high-$t$ global structure looked fine, while mid- and low-$t$ fine detail degraded.
 
-That split gave us our core mental model. Pull-only clustering turns centroids into **black holes** that eat their planets—crushing within-cluster nuance and starving unused centroids. What we actually want is a **galaxy of solar systems**: tight local neighborhoods around archetypes that still preserve compositional nuance inside each system, with empty space between unrelated systems.
+That split gave us our core mental model. Pull-only clustering turns centroids into **black holes** that squeeze within-cluster nuance and starve unused centroids. What we actually want is a **galaxy of solar systems**: tight local neighborhoods around archetypes that still preserve compositional nuance inside each system, with empty space between unrelated systems.
 
 ---
 

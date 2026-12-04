@@ -12,7 +12,7 @@ ELSA replaces ANNA's $O(N^2)$ within-batch cosine $k$-NN with persistent spheric
 
 **Honest scorecard:**
 - **What works cleanly:** the implementation—zero extra activation VRAM, checkpointing-safe, `torch.compile(fullgraph=True)` clean, exact gradient accumulation, and ~0.6% step time / +23 MB transient VRAM on LFM3-1.7B (`P=10`).
-- **What we learned (retracting the early grokking headline):** ELSA's ~3× `mod 97` grokking speedup under AdamW is matched by frozen random centroids (dynamics, not learned structure), and [UsuiTrack](https://github.com/Nelathan/usuitrack) groks 30× faster on its own with ELSA neutral. On a 240M DiT (`nanodit`), pulling every step collapsed writer activations (`mean_cos` 0.97) and hurt fine detail.
+- **What we learned (retracting the early grokking headline):** ELSA's ~3× `mod 97` grokking speedup under AdamW is matched by frozen random centroids (dynamics, not learned structure), and [UsuiTrack](https://github.com/Nelathan/usuitrack) groks 30× faster on its own with ELSA neutral. On a 240M DiT (`nanodit`), pulling every step at high $\lambda$ over-tightened writer activations (`mean_cos` 0.97, effective $K \approx 34/64$) and hurt fine mid/low-$t$ detail while leaving high-$t$ structure intact.
 - **Active direction:** testing teacher-free geometric forces that actually help on top of a strong UsuiTrack baseline—top-$k$ superposition instead of 1-sparse, activation-level dispersion (never centroid repulsion), internal Harmax / Lorentz hyperbolic prototypes, and annealed codebook scaffolding.
 
 ## Properties
