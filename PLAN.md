@@ -32,11 +32,13 @@ this one count.** Tracked UsuiTrack: full rank and all-tracked (`.05`) only.
 
 - **`bg3-code` / `bg4-tracked` (done):** self-codes neutral (inject) to harmful (pull flattens the geometry);
   all-tracked UsuiTrack is 2× slower at d 256, so full rank stays the baseline.
-- **SRA from a deeper EMA block helps, teacher-free:** 3 seeds, gap @1000 −16 % (.022 against .026), block-2
-  belief R² .59 → .81; at λ 2 it matches the oracle @1000 over 3 seeds, but the lr cooldown erases it, while the oracle's gain survives. **Confirmed (`bg11`): it is the EMA's averaging**: the baseline's own EMA beats it, and at a 1000-step budget base = SRA, while the oracle is −23 %. Next: depth 8 with the EMA readout (`bg12`). Mid-depth MTP forms
-  the geometry fastest but gains little loss. Self-codes: no.
-- **Queue:** `bg8-deep` (depth 8: does the gain grow?) → `bg9-sralam` (λ 1 / 2 / 5, seeds) → `bg10-srastop` (λ 2
-  decayed to 0 at 800 / 1500 / 3000).
+- **Overnight verdict (report: `docs/report-2026-12-04-night.md`):** a teacher-free force speeds the loss only when it
+  carries information the student lacks (an EMA target that read k tokens further: −10 % at a 1000-step budget,
+  3 seeds) or when depth leaves the middle under-trained (depth 8, SRA 3→6: −11 %, 2 seeds). Plain SRA at depth 4
+  was the EMA's averaging (fair test: base = SRA); self-codes and mid-depth MTP give geometry only.
+- **Running:** `bg12` (depth 8, EMA readout, 3000 steps) then `bg14` (depth-8 budgets: look-ahead, MTP, oracle).
+- **Proposed for nanodit (Daniel to decide):** SRA with a lower-t EMA teacher, block 8 → 16, on the meta channels,
+  EMA-evaluated baseline.
 - **Lab commits:** experiment code is committed on `lab` as it stabilizes; `main` stays clean and is Daniel's.
 - **`sf5-screen` / `jobs-ext`:** the last sparse-feature runs; their numbers go into the blog's toy section.
 
