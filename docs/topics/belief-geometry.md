@@ -541,7 +541,7 @@ carries it as a plateau (.53 .82 .82 .81 .82 .82 .85 .89 .92 .77): the middle of
 state instead of slowly forming it. That is the "contain the structure early" picture from the handover,
 measured.
 
-## Depth 16 and the depth-12 site sweep: `bg17-depth16`, `bg16-sites` (running, sequential)
+## Depth 16 and the depth-12 site sweep: `bg17-depth16`, `bg16-sites` (sites done; depth 16 rerunning)
 
 - Depth 16 (2 seeds): base against SRA 5 → 12. **Expected:** the gain keeps growing, to about −18 % on EMA
   weights.
@@ -550,3 +550,32 @@ measured.
   than the student's site (SRA's table: depth carries it). 4 → 6 is the weakest, and 4 → 11 is about equal to
   4 → 9, because the last blocks fold the belief into a forecast. This sweep tells nanodit where to put the
   student and the teacher.
+
+**Depth 16, first try:** all 4 jobs ran out of memory on their own (10.2 GB during the eval, which follows the
+training step). Rerun with `--grad-checkpoint` (block activations recomputed in backward; same math), 3 seeds per
+arm.
+
+### Site sweep results (`bg16-sites`, 2 seeds; 4 → 9 and base from `bg15`, 3 seeds)
+
+| depth 12, SRA λ .5 | gap_ema @3000 | live @3000 | gap_ema @2400 (plateau) | R² plateau (blocks after the student) |
+|---|---|---|---|---|
+| base | .0072 (.0071–.0075) | .0077 | .0088 | none, slow climb .13 → .86 |
+| 2 → 9 (early student) | .0068 (.0065, .0071) | .0072 | .0081 | .79 from block 2 |
+| **4 → 9** | **.0062** (.0060–.0063) | .0068 | .0077 | .82 from block 4 |
+| 6 → 9 (later student) | .0063 (.0064, .0062) | .0067 | .0081 | .79 from block 6 |
+| 4 → 11 (deeper teacher) | .0062 (.0060, .0065) | .0067 | .0078 | .85 from block 4 |
+| 4 → 6 (shallow teacher) | .0070 (.0069, .0071) | .0073 | .0086 | .60 from block 4 |
+
+- **Predictions:** 4 → 6 weakest, confirmed (within noise of base). 4 → 11 ≈ 4 → 9, confirmed. The gain tracks
+  the teacher's depth more than the student's site: half right. Moving the student later (6) costs nothing, but
+  moving it to block 2 loses about half the gain, which I didn't predict.
+- **Mechanism, and the nicest thing in the sweep:** the student's plateau takes the teacher's own geometry. In the
+  baseline at 3000, block 6 holds R² .60, block 9 .86 and block 11 .92. The SRA plateaus are .60, .79–.82 and .85:
+  SRA *copies* the deeper block's state down to the student, slightly lossily, and the blocks in between carry it. So the teacher
+  must already hold the formed state, which means the last quarter of the net, and the gain is how much earlier
+  that state becomes available.
+- **Why block 2 loses:** at block 2 the copy is slightly worse (.79), and it leaves only 2 blocks to build it from
+  the tokens. A third to a half of the way in is the range that works.
+- **For nanodit (24 blocks):** student at 8–12, teacher at about 18 (three quarters), not 16. A teacher at half
+  depth (the 4 → 6 analogue) buys nothing.
+

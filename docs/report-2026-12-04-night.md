@@ -94,8 +94,9 @@ ablation agrees with the toy:
 - a plain copy as teacher (no averaging) is worse than the baseline.
 
 **For nanodit, I'd make the first teacher-free arm:**
-- **student:** a block about a third of the way in (8 of 24);
-- **teacher:** the EMA model's block about two thirds of the way in (16 of 24), on the same image at a lower t;
+- **student:** a block a third of the way in (8 of 24);
+- **teacher:** the EMA model's block three quarters of the way in (18 of 24), on the same image at a lower t. The
+  depth-12 site sweep below says why 18 and not 16;
 - **projector:** the MLP head, with the loss on the meta channels, which the output never reads and which
   exist to carry state;
 - **evaluation:** with EMA weights, as the baseline is, so averaging can't pass as a gain.
@@ -140,6 +141,25 @@ nanodit has both. That is my recommendation; the design is yours to veto.
   instead of slowly forming it.
 - That is the handover's "contain the structure early", now measured. It is also why SRA works in deep DiTs
   and why nanodit (24 blocks) is the right place to try it.
+
+**Where to put the student and the teacher (`bg16`, depth 12, 2 seeds per site):**
+
+| SRA site | gap at 3000, EMA weights | belief R² plateau after the student |
+|---|---|---|
+| baseline | .0072 | none (slow climb) |
+| 2 → 9 (early student) | .0068 | .79 |
+| **4 → 9** | **.0062** | .82 |
+| 6 → 9 (later student) | .0063 | .79 |
+| 4 → 11 (deeper teacher) | .0062 | .85 |
+| 4 → 6 (teacher at half depth) | .0070 (no gain) | .60 |
+
+- **SRA copies the teacher's state down.** The student's plateau takes the geometry the baseline holds at the
+  teacher's block (block 6 .60, block 9 .86, block 11 .92), slightly lossily. So the teacher has to sit where
+  the state is already formed, the last quarter, and the gain is how much earlier that state becomes available.
+  A half-depth teacher passes down a half-formed state and buys nothing.
+- **The student can sit anywhere from a third to a half of the way in.** At one sixth (block 2) it loses about
+  half the gain: two blocks are too few to build the copy from the tokens.
+- Predictions: the weak shallow teacher and 4 → 11 ≈ 4 → 9 were right; the early-student loss I didn't expect.
 
 Depth-8 budgets came in. Adding the look-ahead to the deeper target adds little (EMA .0098 against .0101),
 MTP gets about half of SRA's gain, and the oracle reaches .0091 against the baseline's .0120.
