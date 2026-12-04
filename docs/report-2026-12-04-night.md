@@ -125,6 +125,9 @@ nanodit has both. That is my recommendation; the design is yours to veto.
 
 ## Still running
 
-- **`bg14`:** depth-8 budgets for the look-ahead target, MTP and the oracle.
+- **`bg15`:** depth 12, to see whether the gain keeps growing with depth (depth 4 about 0, depth 8 −8 %).
+
+Depth-8 budgets came in. Adding the look-ahead to the deeper target adds little (EMA .0098 against .0101),
+MTP gets about half of SRA's gain, and the oracle reaches .0091 against the baseline's .0120.
 
 This report is updated when they land.

@@ -499,3 +499,25 @@ Both survivors are about −10 % live and −8 % on EMA weights, about half the 
 **At depth 8, SRA survives the cooldown and the EMA on every seed:** −8 % live, −7 % EMA. The seeds do not
 overlap: SRA's worst EMA is .0068, the baseline's best .0070. With the 1000-step budget (−11 %), this is the
 night's firmest teacher-free gain, and it is the one SRA's paper relies on: depth.
+
+## Depth-8 budgets (`bg14-budgets`, 2 seeds each)
+
+| depth 8, 1000-step budget | gap per seed (EMA) | mean (EMA) |
+|---|---|---|
+| base | .0116 (.0111) / .0124 (.0108) | .0120 (.0110) |
+| SRA 3→6 | .0105 (.0104) / .0108 (.0097) | .0107 (.0101) |
+| SRA 3→6, shift 4 | .0105 (.0099) / .0109 (.0096) | .0107 (.0098) |
+| MTP block 3, H 8 | .0110 (.0103) / .0118 (.0103) | .0114 (.0103) |
+| REPA oracle, block 3 | .0089 (.0089) / .0092 (.0084) | .0091 (.0087) |
+
+- At depth 8 the look-ahead adds little on top of the deeper target (EMA .0098 against .0101): the depth gain
+  and the information gain overlap rather than add, here.
+- MTP gains about half of SRA's at depth 8 (−5 % live, −6 % EMA).
+- The oracle's margin grows with depth: −22 % at depth 4, −24 % at depth 8 (EMA −21 %).
+
+## Depth 12: `bg15-depth12` (running)
+
+Does the teacher-free gain keep growing with depth (depth 4: about 0, depth 8: −8 %)? 12 blocks, SRA 4 → 9 (a third
+to three quarters, as SRA's B config 3 → 8 of 12), 1000-step budgets (2 seeds, plus the oracle at block 4), and
+3000 steps (3 seeds) with the EMA readout. **Expected:** the gain grows to about −12 % at 3000 on EMA weights, and
+the baseline's mid-depth geometry is weaker still.
