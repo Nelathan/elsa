@@ -411,6 +411,11 @@ the baseline's level (.0218 at 2400 against .0224), and @3000 it is .0079. The p
 - **For SRA's DiT result:** its own ablation shows the EMA carries much of it there too (plain-copy teacher,
   α = 0: 35.7, worse than the 33.0 baseline; with EMA: 29.1). Its cleaner-noise teacher is real privileged
   information, which the toy's teacher lacks (31.1 → 29.1). Whether SiT's baseline FID is taken with EMA
-  weights decides how much of SRA's gain is averaging; check in the paper (`sources/` does not have it yet).
+  weights decides how much of SRA's gain is averaging. **Checked (`sources/sra-paper/paper.txt`):** the paper does not
+  say which weights it samples with. Appendix F says "the EMA model is often used solely for evaluation" in
+  other work, and SiT/REPA, whose code it builds on, sample with EMA weights, so its baselines are most likely
+  EMA-evaluated, and its gain is on top of averaging (likely, not verified). Training runs at constant lr 1e-4
+  with no cooldown. Its EMA decay is .9999 in the text and Table 6, but .999 in the settings table. A teacher
+  at α = 0 is worse than the baseline (35.7 against 33.0).
 - **`bg12-deepema`:** the same EMA-controlled comparison at depth 8, where conditioning could matter, plus
   1000-step budgets.
