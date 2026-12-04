@@ -488,3 +488,14 @@ target, and the oracle's advantage is that its target is the *current* belief, w
 | depth 8 SRA 3→6, λ .5 | .0105 (.0104) / .0108 (.0097) | .0107 (.0101) |
 
 Both survivors are about −10 % live and −8 % on EMA weights, about half the oracle's −22 %.
+
+## Depth 8, 3000 steps with the EMA readout (`bg12-deepema`, 3 seeds)
+
+| depth 8 | @2400 live / EMA | @3000 live | @3000 EMA |
+|---|---|---|---|
+| base | .0241 .0225 .0219 / .0086 .0089 .0084 | .0076 .0079 .0076 (mean .0077) | .0071 .0075 .0070 (mean .0072) |
+| SRA 3→6, λ .5 | .0202 .0184 .0185 / .0080 .0079 .0074 | .0072 .0069 .0073 (mean .0071) | .0068 .0067 .0066 (mean .0067) |
+
+**At depth 8, SRA survives the cooldown and the EMA on every seed:** −8 % live, −7 % EMA. The seeds do not
+overlap: SRA's worst EMA is .0068, the baseline's best .0070. With the 1000-step budget (−11 %), this is the
+night's firmest teacher-free gain, and it is the one SRA's paper relies on: depth.

@@ -81,8 +81,9 @@ the horizon doesn't matter.
   and no labels. This is the toy's version of SRA's *cleaner-noise* teacher in a DiT. Over 3000 steps (1 seed)
   its EMA weights end at .0068, against the baseline's .0073–.0078.
 - **Depth.** At depth 8 the baseline's middle blocks form the geometry slowly (block 3 ends at R² .40), and SRA
-  3→6 lifts them to .80. Its gain survives the cooldown (.0070 against .0078 at 3000, 2 tight seeds); the EMA
-  check at 3000 is still running.
+  3→6 lifts them to .80. **Its gain survives everything, on 3 seeds that don't overlap:** at 3000, .0071
+  against .0077 on live weights and .0067 against .0072 on EMA weights. This is the night's firmest
+  teacher-free result.
 
 ## What it means for nanodit (proposal, not run)
 
@@ -124,7 +125,6 @@ nanodit has both. That is my recommendation; the design is yours to veto.
 
 ## Still running
 
-- **`bg12`:** depth 8, 3000 steps with the EMA readout, 3 seeds.
 - **`bg14`:** depth-8 budgets for the look-ahead target, MTP and the oracle.
 
 This report is updated when they land.
