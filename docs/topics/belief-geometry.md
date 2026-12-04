@@ -636,3 +636,17 @@ AdamW .92–.94 at .95.
 - **Speed:** Usui is faster early here (gap @500 .035 against .047; bg1). Whether the bulk steps *cause* that is
   not shown. **The test:** project the edge, or as many bulk directions, out of Usui's steps (Eq. 5 of the
   paper, without accumulation) and compare loss curves.
+
+### `bg18-long12` results (depth 12, 6000 steps with its own cooldown, 2 seeds)
+
+| depth 12 | EMA @6000 (per seed → mean) | live @6000 | for reference: EMA @3000 in the 3000-step runs |
+|---|---|---|---|
+| base | .0059 .0058 → .0058 | .0064 | .0072 |
+| SRA 4 → 9 | .0052 .0053 → **.0052 (−10 %)** | .0057 (−11 %) | .0062 |
+
+- **Prediction half right.** The gain shrinks with twice the steps (−14 % → −10 %) but does not halve, and the
+  seeds still don't overlap. The baseline at 6000 (.0058) passes SRA at 3000 (.0062). So SRA is worth less than
+  2× steps at this depth, roughly 1.5× by the end-points (estimate).
+- **The baseline's geometry stays a slow climb even at 6000** (.14 .22 .28 .42 .45 .58 .72 .77 .84 .88 .91),
+  while SRA keeps its plateau (.80–.83 from block 4). Twice the steps don't make the baseline form the state early.
+- This still doesn't settle the lr question: both arms used depth 4's lr.
