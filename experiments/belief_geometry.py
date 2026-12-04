@@ -370,6 +370,22 @@ def belief_r2(acts: torch.Tensor, beliefs: torch.Tensor) -> float:
     return 1 - ((pred - y[n:]).square().sum() / (y[n:] - y[n:].mean(0)).square().sum()).item()
 
 
+def save_snapshot(model, proc, a, step: int, path: Path) -> None:
+    """The block matrices and the gradient of the plain next-token loss at them, averaged over 8 batches from a
+    fixed stream of their own (the training stream is untouched), before this step's update: the weights fix the
+    spectral basis, the gradient says where the task pulls before the optimizer turns it into a step."""
+    gen = torch.Generator(device=a.device).manual_seed(20_000 + a.world_seed)
+    for _ in range(8):
+        tokens, _ = proc.sample(a.batch, a.length + 1, gen)
+        logits = model(tokens[:, :-1])[0]
+        (F.cross_entropy(logits.flatten(0, 1), tokens[:, 1:].flatten()) / 8).backward()
+    mats = {n: p for n, p in model.blocks.named_parameters() if p.ndim == 2}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"step": step, "weight": {n: p.detach().cpu() for n, p in mats.items()},
+                "grad": {n: p.grad.detach().cpu() for n, p in mats.items()}}, path)
+    model.zero_grad(set_to_none=True)
+
+
 @torch.no_grad()
 @torch.no_grad()
 def val_loss(model, val, a) -> float:
@@ -454,6 +470,8 @@ def main() -> None:
                    help="UsuiTrack tracked rank; at d 256 every matrix steps in full space above ~.1 (frame.rank)")
     p.add_argument("--lr", type=float, default=3e-3, help="AdamW lr (embeddings and head, or everything)")
     p.add_argument("--batch", type=int, default=256)
+    p.add_argument("--snapshots", type=int, nargs="*", default=[],
+                   help="steps at which to save the block matrices and their task-loss gradient (spectral_edge.py)")
     p.add_argument("--grad-checkpoint", action="store_true", help="recompute block activations in backward (depth 16 fits 12 GB)")
     p.add_argument("--steps", type=int, default=5000)
     p.add_argument("--warmup", type=int, default=50)
@@ -482,7 +500,7 @@ def main() -> None:
     a = p.parse_args()
     assert a.align == "none" or a.code == "none", "one intervention at a time"
 
-    device = torch.device("cuda")
+    device = a.device = torch.device("cuda")
     torch.manual_seed(a.seed)
     proc = build_process(a, device)
     val = proc.sample(a.val_seqs, a.length + 1, torch.Generator(device=device).manual_seed(10_000 + a.world_seed))
@@ -523,6 +541,8 @@ def main() -> None:
             print(f"{step:6d} loss {row['loss']:.4f} gap {row['gap']:.4f} r2 "
                   + " ".join(f"{r:.3f}" for r in row["r2"]) + " fc " + " ".join(f"{r:.3f}" for r in row["r2_forecast"])
                   + extra, flush=True)
+        if step in a.snapshots:
+            save_snapshot(model, proc, a, step, a.out / "snapshots" / f"{name}-step{step}.pt")
         if step == a.steps:
             break
         tokens, beliefs = proc.sample(a.batch, a.length + 1, data_gen)
