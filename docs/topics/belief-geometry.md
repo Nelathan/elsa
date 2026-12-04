@@ -601,3 +601,38 @@ gain holds at −14 %, SRA's copied state is a better solution the baseline does
   gain may be repairing that. The depth-12 lr sweep has to come before any further depth claim.
 - Geometry: the same picture. The baseline climbs .13 → .92 over 15 blocks, while SRA plateaus at .83 from
   block 5 to 11.
+
+## Where the steps land in the weight spectrum: `bg19-edge` (done)
+
+Prompted by Kallel et al. (arXiv 2611.38717; `docs/reading-2026-12-04-spectral-edge.md`). Depth 4, tuned
+UsuiTrack against AdamW 3e-3, 2 seeds each, with weights and the task-loss gradient saved at 11 steps
+(`--snapshots`). `experiments/spectral_edge.py` fits the MP bulk per matrix at each snapshot and splits each window's
+gradient (at its start), the gradient's polar factor and the actual step into the part involving the upper
+edge. Output: `experiments/runs/bg19-edge/spectral_edge.txt`. Means over matrices with an edge, 2 seeds.
+
+| random-init matrices (qkv, mlp_in), window | edge modes | entries | grad | msign(grad) | step | step / grad |
+|---|---|---|---|---|---|---|
+| UsuiTrack 100 → 200 | 13 | .07 | .39 | .08 | .13 | .35 |
+| UsuiTrack 500 → 1000 | 31 | .15 | .63 | .17 | .26 | .41 |
+| UsuiTrack 2400 → 3000 | 35 | .17 | .68 | .20 | .32 | .47 |
+| AdamW 100 → 200 | 18 | .09 | .86 | .11 | .69 | .80 |
+| AdamW 500 → 1000 | 37 | .18 | .89 | .21 | .79 | .89 |
+| AdamW 2400 → 3000 | 64 | .30 | .92 | .35 | .90 | .97 |
+
+The zero-init matrices (attn_out, mlp_out) show the same split: UsuiTrack steps .30–.33 at conversion about .5;
+AdamW .92–.94 at .95.
+
+- **The prediction held.** AdamW passes the edge concentration through almost one to one (conversion .8 → .97),
+  so its steps sit 80–90 % in the edge, the paper's picture. UsuiTrack halves it (conversion .35–.47), and its
+  steps sit only about 2× above the edge's share of entries. Most of Usui's step goes to the bulk.
+- **It compounds: the rich-get-richer loop runs under AdamW and is damped under Usui.**
+  - AdamW's edge keeps growing (18 → 64 modes per matrix), and its gradient concentrates ever more there
+    (.86 → .92).
+  - Usui's edge stops at about 35, and its gradient stays at .63–.68 in the edge.
+  - Same task, same loss at 3000 (gap_ema Usui .0076/.0072, AdamW .0084/.0073); different weights.
+- **The step is not just msign of the gradient.** Its share (.26–.32) sits between the one-shot polar factor
+  (.17–.20) and the gradient (.63–.68). Over a window, the coherent edge directions add up while the bulk part
+  varies, and the frame and momentum play in too (hypothesis).
+- **Speed:** Usui is faster early here (gap @500 .035 against .047; bg1). Whether the bulk steps *cause* that is
+  not shown. **The test:** project the edge, or as many bulk directions, out of Usui's steps (Eq. 5 of the
+  paper, without accumulation) and compare loss curves.

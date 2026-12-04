@@ -47,3 +47,10 @@ scratch on English, math, code and German (AdamW, β2 .95). A fourth experiment 
   setting is task-sequential forgetting, not single-distribution pretraining speed. GPT-2's effects are the
   smallest of the three (forgetting −10 %). Whether a diffusion model's noise levels act like interleaved
   tasks in this sense is my speculation.
+
+## Measured in the belief toy (`bg19-edge`, see belief-geometry.md)
+
+The Usui prediction held. AdamW turns the gradient's edge concentration into steps at a ratio of .8–.97 (steps
+80–90 % in the edge), and its edge keeps growing. UsuiTrack's ratio is .35–.47 (steps 13–32 % in the edge,
+about 2× the edge's share of entries), and its edge stops at about half AdamW's size. 2 seeds, depth 4, one
+task. The causal speed test, projecting the edge out of Usui's steps, is still open.
